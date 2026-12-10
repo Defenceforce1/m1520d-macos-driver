@@ -1,0 +1,4 @@
+module M1520DTone {
+    header "../tone.h"
+    export *
+}
