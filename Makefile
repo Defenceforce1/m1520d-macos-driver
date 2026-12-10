@@ -48,13 +48,14 @@ build/m1520d-capture: src/scan/capture.c $(USB)/libusb/.libs/libusb-1.0.a
 	$(CC) $(CFLAGS) -I'$(USB)/libusb' $< '$(USB)/libusb/.libs/libusb-1.0.a' \
 	    -framework CoreFoundation -framework IOKit -framework Security -o $@
 
-build/m1520d-scan-service: src/scan/HTTPServer.swift src/scan/main.swift
+build/m1520d-scan-service: src/scan/HTTPServer.swift src/scan/ScanRaster.swift src/scan/main.swift
 	mkdir -p build
 	xcrun swiftc -swift-version 5 -module-cache-path build/swift-module-cache -O \
 	    -target arm64-apple-macosx$(TARGET) $^ -o $@
 
 SETTINGS_APP = build/M1520D-Settings.app
-SETTINGS_SOURCES = src/settings/PrintSettings.swift src/settings/SettingsApp.swift
+SETTINGS_SOURCES = src/settings/PrintSettings.swift src/settings/SettingsApp.swift \
+                   src/settings/MultiPageScan.swift src/settings/MultiPageScanView.swift src/scan/ScanRaster.swift
 SETTINGS_TONE = build/settings-tone.o
 
 .PHONY: settings
@@ -64,11 +65,12 @@ $(SETTINGS_TONE): src/tone.c src/tone.h
 	mkdir -p build
 	$(CC) $(CFLAGS) -c src/tone.c -o $@
 
-$(SETTINGS_APP)/Contents/_CodeSignature/CodeResources: $(SETTINGS_SOURCES) $(SETTINGS_TONE) src/settings/module.modulemap src/settings/Info.plist scripts/setup.sh
-	mkdir -p '$(SETTINGS_APP)/Contents/MacOS' '$(SETTINGS_APP)/Contents/Resources'
+$(SETTINGS_APP)/Contents/_CodeSignature/CodeResources: $(SETTINGS_SOURCES) $(SETTINGS_TONE) src/settings/module.modulemap src/settings/Info.plist scripts/setup.sh build/m1520d-capture
+	mkdir -p '$(SETTINGS_APP)/Contents/MacOS' '$(SETTINGS_APP)/Contents/Resources' '$(SETTINGS_APP)/Contents/Helpers'
 	xcrun swiftc -swift-version 5 -module-cache-path build/swift-module-cache -O \
 	    -target arm64-apple-macosx$(TARGET) -I src/settings $(SETTINGS_SOURCES) $(SETTINGS_TONE) \
 	    -o '$(SETTINGS_APP)/Contents/MacOS/M1520DSettings'
 	install -m 644 src/settings/Info.plist '$(SETTINGS_APP)/Contents/Info.plist'
 	install -m 755 scripts/setup.sh '$(SETTINGS_APP)/Contents/Resources/setup.sh'
+	install -m 755 build/m1520d-capture '$(SETTINGS_APP)/Contents/Helpers/m1520d-capture'
 	/usr/bin/codesign --force --sign - '$(SETTINGS_APP)'

@@ -20,6 +20,12 @@ make scan
 
 黑白文稿沿用灰度 USB 采集。直接请求 `BlackAndWhite1` 和 `image/png` 的 eSCL 客户端会收到 1 位 PNG，转换阈值为 128。模拟采集已经通过 ImageCaptureCore 验证黑白 PNG、彩色 JPEG 和单页 PDF 的保存。测试中 macOS 为黑白文稿请求灰度 JPEG，并将文件输出为只有黑白像素的 PNG。
 
+## 多页扫描
+
+`make deps` 和 `make settings` 会把 ARM64 采集程序装入 `build/M1520D-Settings.app`。打开工具栏中的「多页扫描」即可通过 USB 逐页采集。扫描图像放在当前会话的私有临时目录。应用根据左侧列表顺序按原始采集像素导出 A4 PDF，退出时清理临时图像。
+
+模拟 USB 验证了 150 dpi 黑白文稿、300 dpi 灰度、600 dpi 彩色、页序调整、删除和混合分辨率导出。
+
 ## USB 协议
 
 M1520D（USB ID `17ef:56d0`）的扫描数据通过接口 0 的批量传输端点传送。

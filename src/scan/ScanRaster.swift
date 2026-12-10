@@ -1,0 +1,120 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+
+let resolutions = [150, 300, 600]
+let platenWidth = 2480
+let platenHeight = 3506
+
+enum ScanImageFormat: String, CaseIterable {
+    case jpeg = "image/jpeg"
+    case png = "image/png"
+
+    var typeIdentifier: CFString { (self == .jpeg ? "public.jpeg" : "public.png") as CFString }
+}
+
+enum ScanMode: String, CaseIterable {
+    case grayscale = "Grayscale8"
+    case color = "RGB24"
+    case blackAndWhite = "BlackAndWhite1"
+
+    var argument: String { self == .color ? "rgb" : "gray" }
+    var channels: Int { self == .color ? 3 : 1 }
+    var netpbmMagic: String { self == .color ? "P6" : "P5" }
+    var colorSpace: CGColorSpace? {
+        self == .color ? CGColorSpace(name: CGColorSpace.sRGB) : CGColorSpaceCreateDeviceGray()
+    }
+}
+
+struct ScanRegion {
+    let dpi: Int
+    let mode: ScanMode
+    let format: ScanImageFormat
+    let imageRect: CGRect
+    var imageWidth: Int { platenWidth * dpi / 300 }
+    var imageHeight: Int { platenHeight * dpi / 300 }
+
+    init?(dpi: Int, mode: ScanMode, format: ScanImageFormat,
+          x: Int = 0, y: Int = 0, width: Int = platenWidth, height: Int = platenHeight) {
+        guard resolutions.contains(dpi), x >= 0, x < platenWidth, y >= 0, y < platenHeight,
+              width > 0, width <= platenWidth + 4, height > 0, height <= platenHeight + 4 else { return nil }
+        let left = x * dpi / 300
+        let top = y * dpi / 300
+        let right = min(x + width, platenWidth) * dpi / 300
+        let bottom = min(y + height, platenHeight) * dpi / 300
+        guard right > left, bottom > top else { return nil }
+        self.dpi = dpi
+        self.mode = mode
+        self.format = format
+        imageRect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+    }
+}
+
+private func blackAndWhiteImage(pixels: Data, region: ScanRegion, headerBytes: Int) -> CGImage? {
+    let rect = region.imageRect
+    let width = Int(rect.width), height = Int(rect.height)
+    let stride = (width + 7) / 8
+    let offset = headerBytes + Int(rect.minY) * region.imageWidth + Int(rect.minX)
+    var bitmap = Data(count: stride * height)
+    bitmap.withUnsafeMutableBytes { destination in
+        pixels.withUnsafeBytes { source in
+            let gray = source.bindMemory(to: UInt8.self)
+            let mono = destination.bindMemory(to: UInt8.self)
+            for y in 0..<height {
+                let row = offset + y * region.imageWidth
+                for x in 0..<width where gray[row + x] >= 128 {
+                    mono[y * stride + x / 8] |= 0x80 >> (x % 8)
+                }
+            }
+        }
+    }
+    guard let provider = CGDataProvider(data: bitmap as CFData) else { return nil }
+    return CGImage(width: width, height: height, bitsPerComponent: 1, bitsPerPixel: 1, bytesPerRow: stride,
+                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: [], provider: provider, decode: nil,
+                   shouldInterpolate: false, intent: .defaultIntent)
+}
+
+func capture(region: ScanRegion, binary: URL) throws -> Data {
+    let process = Process()
+    let output = Pipe()
+    process.executableURL = binary
+    process.arguments = [String(region.dpi), region.mode.argument]
+    process.standardOutput = output
+    process.standardError = FileHandle.standardError
+    try process.run()
+    let pixels = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    let header = Data("\(region.mode.netpbmMagic)\n\(region.imageWidth) \(region.imageHeight)\n255\n".utf8)
+    let rowBytes = region.imageWidth * region.mode.channels
+    guard process.terminationStatus == 0 else {
+        throw NSError(domain: "M1520D USB capture", code: Int(process.terminationStatus))
+    }
+    guard pixels.count == header.count + rowBytes * region.imageHeight, pixels.starts(with: header) else {
+        throw NSError(domain: "M1520D scan", code: 1)
+    }
+    let image: CGImage?
+    if region.mode == .blackAndWhite {
+        image = blackAndWhiteImage(pixels: pixels, region: region, headerBytes: header.count)
+    } else if let provider = CGDataProvider(data: Data(pixels.dropFirst(header.count)) as CFData),
+              let space = region.mode.colorSpace {
+        let flatbed = CGImage(width: region.imageWidth, height: region.imageHeight, bitsPerComponent: 8,
+                              bitsPerPixel: region.mode.channels * 8, bytesPerRow: rowBytes, space: space,
+                              bitmapInfo: [], provider: provider, decode: nil, shouldInterpolate: false,
+                              intent: .defaultIntent)
+        image = flatbed?.cropping(to: region.imageRect)
+    } else {
+        image = nil
+    }
+    let outputData = NSMutableData()
+    guard let image, let writer = CGImageDestinationCreateWithData(outputData, region.format.typeIdentifier, 1, nil) else {
+        throw NSError(domain: "M1520D scan image", code: 2)
+    }
+    var properties: [CFString: Any] = [kCGImagePropertyDPIWidth: region.dpi, kCGImagePropertyDPIHeight: region.dpi]
+    if region.format == .jpeg {
+        properties[kCGImageDestinationLossyCompressionQuality] = region.mode == .blackAndWhite ? 1.0 : 0.9
+    }
+    CGImageDestinationAddImage(writer, image, properties as CFDictionary)
+    guard CGImageDestinationFinalize(writer) else { throw NSError(domain: "M1520D scan image", code: 3) }
+    return outputData as Data
+}
+

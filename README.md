@@ -23,6 +23,7 @@
 | AirPrint 局域网打印 | iPhone 实机发现并打印一页。Apple Raster 双面报文已用模拟 USB 验证 |
 | 「图像捕捉」平板扫描、A4、灰度或彩色、150／300／600 dpi | 灰度 150、300 dpi 和彩色 600 dpi 已实机验证。六种组合均通过模拟 USB 测试 |
 | 黑白文稿和 PNG | 黑白文稿、彩色 PNG 和原有 JPEG 路径通过模拟 USB 和 eSCL 测试。已通过 ImageCaptureCore 保存黑白 PNG 和单页 PDF |
+| 原生多页扫描和 PDF | 在 Mac 上逐页扫描、预览、排序、删除和导出 A4 PDF。多页流程已通过模拟 USB 验证 |
 | macOS 28 | 目标系统。待正式版本可用后验证 |
 
 自动双面适用于 A4 和 Letter。基础安装要求 macOS 27.2 或更新版本。此项目是社区驱动，适用机型为 M1520D。
@@ -31,9 +32,19 @@
 
 原厂 Mac 打印驱动列出的纸张、分辨率、黑白输出、旋转、省粉、亮度、分段浓度、逐份打印、双面和跳过空白页均有对应功能。省粉、亮度、分段浓度、旋转和跳过空白页可在独立的 Mac 设置窗口中调整。
 
-硒鼓百分比和设备累计打印页数仍待核实。原厂独立扫描软件的多页排序界面尚未移植。Mac 可通过系统扫描界面保存 PDF，系统也提供将多个扫描项目合并为一个 PDF 的选项。[联想扫描软件说明](https://iknow.lenovo.com.cn/detail/189859) · [Apple 扫描使用指南](https://support.apple.com/zh-sg/guide/mac-help/mh28032/27/mac/27)
+原厂扫描软件的逐页采集、预览、排序和合并 PDF 可在多页扫描窗口完成。硒鼓百分比和设备累计打印页数仍待核实。[联想扫描软件说明](https://iknow.lenovo.com.cn/detail/189859)
 
 ## 扫描
+
+### 多页扫描和 PDF
+
+1. 将 M1520D 通过 USB 连接到 Mac，双击安装包中的 **M1520D-Settings.app**，点工具栏的「多页扫描」。
+2. 选择彩色、灰度或黑白文稿，以及 150、300 或 600 dpi。将文稿字面朝下放在玻璃上，点「扫描一页」。每换一张文稿，再点一次。
+3. 选中左侧页码可预览，用上下箭头调整顺序，或用废纸篓按钮删除。点「导出 PDF」保存为一个 A4 PDF。
+
+多页扫描直接通过 USB 采集，无需启动 `Scan.command`。退出应用前请先导出，扫描列表只在当前会话保留。
+
+### macOS「图像捕捉」
 
 将 M1520D 通过 USB 连接到 Mac。如果使用已编译的扫描包，解压后双击 `Scan.command`。
 打开 macOS 自带的「图像捕捉」，在设备列表中选择 **Lenovo M1520D Native Scanner**。
@@ -71,7 +82,7 @@
 
 从原来的系统打印面板提交文稿，并在「介质和质量」和「布局」中选择纸张、打印质量和双面。终端命令 `tone`、`pages`、`toner` 与设置窗口使用同一份配置，各分组可独立保存。[Apple 打印面板说明](https://support.apple.com/zh-cn/guide/mac-help/-mh26678/mac)
 
-从源码构建时运行 `make settings`，再打开 `build/M1520D-Settings.app`。
+从源码构建时运行 `make deps` 和 `make settings`，再打开 `build/M1520D-Settings.app`。
 
 ## 高质量打印
 

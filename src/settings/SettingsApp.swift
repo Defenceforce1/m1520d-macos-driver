@@ -2,6 +2,10 @@ import SwiftUI
 
 @main
 struct SettingsApp: App {
+    @StateObject private var scanModel = MultiPageScanModel(
+        binary: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/m1520d-capture")
+    )
+
     var body: some Scene {
         Window("M1520D 打印设置", id: "print-settings") {
             if let script = Bundle.main.url(forResource: "setup", withExtension: "sh") {
@@ -12,6 +16,12 @@ struct SettingsApp: App {
             }
         }
         .defaultSize(width: 570, height: 750)
+
+        Window("M1520D 多页扫描", id: "multipage-scan") {
+            MultiPageScanView(model: scanModel)
+        }
+        .defaultSize(width: 850, height: 655)
+        .defaultLaunchBehavior(.suppressed)
     }
 }
 
@@ -109,6 +119,7 @@ final class PrintSettingsModel: ObservableObject {
 @MainActor
 struct PrintSettingsView: View {
     @StateObject private var model: PrintSettingsModel
+    @Environment(\.openWindow) private var openWindow
 
     init(store: SettingsStore) {
         _model = StateObject(wrappedValue: PrintSettingsModel(store: store))
@@ -140,6 +151,14 @@ struct PrintSettingsView: View {
             .background(.bar)
         }
         .frame(minWidth: 475, minHeight: 450)
+        .toolbar {
+            Button {
+                openWindow(id: "multipage-scan")
+            } label: {
+                Label("多页扫描", systemImage: "scanner")
+            }
+            .help("打开多页扫描窗口")
+        }
         .task { if !model.loaded { await model.reload() } }
     }
 
