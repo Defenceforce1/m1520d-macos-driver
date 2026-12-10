@@ -1,1 +1,66 @@
-# m1520d-macos-driver
+# Lenovo M1520D macOS 原生打印驱动
+
+适用于通过 USB 连接的联想领像 **M1520D**（USB ID `17ef:56d0`），在 Apple 芯片 Mac 上以 ARM64 运行。macOS 把任务发送到本机 IPP 服务，驱动将栅格页面转换成 LHPL 后直接发给 USB 打印机。服务只监听 `127.0.0.1:18631`。
+
+## 兼容性与功能
+
+| 功能 | 状态 |
+| --- | --- |
+| macOS 27.3、M4 Mac、USB | 实机验证 |
+| A4 黑白单面、600 × 600 dpi | 实机验证 |
+| A4 自动双面、长边翻转 | 实机验证，正反面方向正常 |
+| A4 自动双面、短边翻转 | 实机验证，沿短边上下翻时背面正向 |
+| A4、Letter、A5、A6、JIS B5、JIS B6、Executive | 已实现纸型参数。A4 已实机验证，其余通过离线报文检查 |
+| 多份、草稿省粉 | 已实现。草稿使用此驱动自己的省粉处理。尚未完成实机验收 |
+| 扫描、耗材余量、1200 × 600 dpi、原厂纸张类型及图像微调选项 | 尚未实现 |
+| macOS 28 | 目标系统。待正式版本可用后验证 |
+
+自动双面适用于 A4 和 Letter。基础安装要求 macOS 27.2 或更新版本。此项目是社区驱动，适用机型为 M1520D。
+
+## 安装
+
+如果下载的是预编译 ZIP，解压后在项目目录运行以下命令。来自 GitHub 的源码可以先按下文编译。服务随当前用户登录启动，系统打印面板里的名称为 **Lenovo M1520D (Native)**。
+
+```sh
+./scripts/setup.sh install
+```
+
+如果系统要求确认添加打印机，按 macOS 的提示操作。也可在「系统设置 → 打印机与扫描仪」中选择 IPP，地址填 `127.0.0.1:18631`，队列填 `ipp/print`，使用「隔空打印」。从打印面板选择打印机后，使用纸张大小、份数和双面选项。
+
+```sh
+./scripts/setup.sh status
+./scripts/setup.sh uninstall
+```
+
+如果 macOS 拦截下载的预编译程序，可以从源码在本机编译。安装脚本在当前用户的 `Library/Application Support/Lenovo M1520D Native` 目录保存服务日志。
+
+## 构建和验证
+
+在 Apple 芯片 Mac 上安装 Xcode 命令行工具后，在项目目录运行：
+
+```sh
+make deps
+make
+make test
+./build/m1520d-printer probe
+```
+
+可在安装前启动一个临时 IPP 服务：
+
+```sh
+./build/m1520d-printer serve ./build/temporary-spool 28631
+```
+
+在另一个终端验证 IPP 可达性：
+
+```sh
+ipptool -t ipp://127.0.0.1:28631/ipp/print /usr/share/cups/ipptool/get-printer-attributes.test
+```
+
+`tests/test_document.py` 可生成带页码标签的 A4 测试 PDF。`make test` 检查七种纸型的 LHPL 报文长度、校验和、双面开关和份数字段。
+
+## 源码来源和许可证
+
+LHPL 封装格式参考 [Ricoh Universal DDST/GDI Driver Suite](https://github.com/ankitsingh99/ricoh-universal-ddst-driver/tree/13cd1e71a0920853c609e25a692bed8fbc010e37)，保留上游 MIT 许可证。JBIG-KIT 源码及其版权和许可证在 `vendor/jbig/`。本项目新增代码采用 GPL-3.0-or-later。驱动实现由 [PAPPL](https://github.com/michaelrsweet/pappl)、[libusb](https://github.com/libusb/libusb) 和 [OpenSSL](https://github.com/openssl/openssl) 提供依赖，许可证在 `licenses/`。
+
+预编译程序的对应源码包含本项目的源文件、构建脚本及 `scripts/pappl-listener.patch`。`make deps` 会取回 [PAPPL 1.4.13](https://github.com/michaelrsweet/pappl/tree/33e5c2fd340d4b65631e60df235ae744551df8d5)、[libusb 1.0.30](https://github.com/libusb/libusb/releases/tag/v1.0.30) 和 [OpenSSL 3.5.10](https://github.com/openssl/openssl/releases/tag/openssl-3.5.10) 的源码，并验证版本或 SHA-256。

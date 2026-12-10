@@ -1,0 +1,267 @@
+#include "lhpl.h"
+#include "usb.h"
+
+#include <cups/pwg.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#define DEFAULT_PORT 18631
+#define PRINT_DPI 600
+#define MARGIN_100TH_MM 420
+#define MODEL "Lenovo M1520D"
+#define DRIVER "lenovo-m1520d"
+
+struct raster_job {
+    const struct m1520d_media *media;
+    unsigned char *bitmap;
+    unsigned rows;
+    unsigned crop_x;
+    unsigned crop_y;
+    unsigned printable_width;
+    bool duplex;
+    bool rotate_back;
+    bool toner_save;
+    bool failed;
+};
+
+static bool write_device(void *opaque, const void *data, size_t length)
+{
+    pappl_device_t *device = opaque;
+    return papplDeviceWrite(device, data, length) == (ssize_t)length;
+}
+
+static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_t *device)
+{
+    struct raster_job *state = calloc(1, sizeof(*state));
+    if (state == NULL)
+        return false;
+    state->duplex = options->sides != PAPPL_SIDES_ONE_SIDED;
+    // The M1520D reverses the back-side feed for long-edge jobs.
+    state->rotate_back = options->sides == PAPPL_SIDES_TWO_SIDED_LONG_EDGE;
+    state->toner_save = options->print_quality == IPP_QUALITY_DRAFT;
+    if (state->duplex && strcmp(options->media.size_name, "iso_a4_210x297mm") != 0 &&
+        strcmp(options->media.size_name, "na_letter_8.5x11in") != 0) {
+        papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Automatic duplex requires A4 or Letter paper.");
+        free(state);
+        return false;
+    }
+    unsigned copies = options->copies > 0 && options->copies <= 99 ? (unsigned)options->copies : 1;
+    if (!lhpl_start_job(write_device, device, copies, state->duplex, PRINT_DPI)) {
+        free(state);
+        return false;
+    }
+    papplJobSetData(job, state);
+    return true;
+}
+
+static bool start_page(pappl_job_t *job, pappl_pr_options_t *options,
+    pappl_device_t *device, unsigned page)
+{
+    (void)device;
+    (void)page;
+    struct raster_job *state = papplJobGetData(job);
+    const struct m1520d_media *media = NULL;
+    for (size_t idx = 0; idx < m1520d_media_count; ++idx)
+        if (strcmp(m1520d_media[idx].name, options->media.size_name) == 0)
+            media = &m1520d_media[idx];
+    const cups_page_header2_t *header = &options->header;
+    if (media == NULL || header->cupsBitsPerPixel != 1 ||
+        header->cupsColorSpace != CUPS_CSPACE_K || header->HWResolution[0] != PRINT_DPI ||
+        header->HWResolution[1] != PRINT_DPI || header->cupsHeight < media->raster_height ||
+        header->cupsWidth < 2 * (MARGIN_100TH_MM * PRINT_DPI / 2540)) {
+        papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unsupported page: %s, %ux%ux%u, %ux%u dpi",
+            options->media.size_name, header->cupsWidth, header->cupsHeight,
+            header->cupsBitsPerPixel, header->HWResolution[0], header->HWResolution[1]);
+        state->failed = true;
+        return false;
+    }
+    state->media = media;
+    state->crop_x = (MARGIN_100TH_MM * PRINT_DPI + 1270) / 2540;
+    state->crop_y = (header->cupsHeight - media->raster_height) / 2;
+    state->printable_width = header->cupsWidth - 2 * state->crop_x;
+    if (state->printable_width > media->raster_width)
+        state->printable_width = media->raster_width;
+    state->rows = 0;
+    state->bitmap = calloc(media->raster_height, media->raster_width / 8);
+    state->failed = state->bitmap == NULL;
+    return !state->failed;
+}
+
+static bool raster_line(pappl_job_t *job, pappl_pr_options_t *options,
+    pappl_device_t *device, unsigned row, const unsigned char *line)
+{
+    (void)options;
+    (void)device;
+    struct raster_job *state = papplJobGetData(job);
+    if (state->failed)
+        return false;
+    if (row < state->crop_y || row - state->crop_y >= state->media->raster_height)
+        return true;
+    unsigned y = row - state->crop_y;
+    unsigned char *target = state->bitmap + (size_t)y * (state->media->raster_width / 8);
+    for (unsigned x = 0; x < state->printable_width; ++x) {
+        unsigned source = x + state->crop_x;
+        if ((!state->toner_save || (x + 3 * y) % 8 != 0) &&
+            (line[source / 8] & (0x80u >> (source % 8))))
+            target[x / 8] |= (unsigned char)(0x80u >> (x % 8));
+    }
+    ++state->rows;
+    return true;
+}
+
+static void rotate_image(struct raster_job *state)
+{
+    // Rotate only the printable rectangle, excluding the engine's padded columns.
+    unsigned width = state->printable_width;
+    unsigned height = state->media->raster_height;
+    unsigned stride = state->media->raster_width / 8;
+    for (size_t index = 0; index < (size_t)width * height / 2; ++index) {
+        unsigned x = (unsigned)(index % width);
+        unsigned y = (unsigned)(index / width);
+        unsigned opposite_x = width - 1 - x;
+        unsigned opposite_y = height - 1 - y;
+        unsigned char *first = state->bitmap + (size_t)y * stride + x / 8;
+        unsigned char *last = state->bitmap + (size_t)opposite_y * stride + opposite_x / 8;
+        unsigned char a = (unsigned char)(0x80u >> (x % 8));
+        unsigned char b = (unsigned char)(0x80u >> (opposite_x % 8));
+        if (!!(*first & a) != !!(*last & b)) {
+            *first ^= a;
+            *last ^= b;
+        }
+    }
+}
+
+static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
+    pappl_device_t *device, unsigned page)
+{
+    (void)options;
+    struct raster_job *state = papplJobGetData(job);
+    bool ok = !state->failed && state->rows == state->media->raster_height;
+    if (ok && !papplJobIsCanceled(job)) {
+        if (state->rotate_back && page % 2 == 1)
+            rotate_image(state);
+        ok = lhpl_print_page(write_device, device, state->media, PRINT_DPI, state->bitmap);
+    }
+    free(state->bitmap);
+    state->bitmap = NULL;
+    state->failed = !ok;
+    return ok;
+}
+
+static bool end_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_t *device)
+{
+    (void)options;
+    struct raster_job *state = papplJobGetData(job);
+    bool ok = lhpl_end_job(write_device, device);
+    papplDeviceFlush(device);
+    ok = ok && !state->failed && !m1520d_usb_failed(device);
+    free(state->bitmap);
+    free(state);
+    papplJobSetData(job, NULL);
+    return ok;
+}
+
+static bool printer_status(pappl_printer_t *printer)
+{
+    bool present = m1520d_usb_present();
+    papplPrinterSetReasons(printer, present ? PAPPL_PREASON_NONE : PAPPL_PREASON_OFFLINE,
+        present ? PAPPL_PREASON_OFFLINE : PAPPL_PREASON_NONE);
+    return present;
+}
+
+static bool driver_callback(pappl_system_t *system, const char *name, const char *uri,
+    const char *device_id, pappl_pr_driver_data_t *driver, ipp_t **attributes, void *data)
+{
+    (void)system;
+    (void)device_id;
+    (void)data;
+    if (strcmp(name, DRIVER) != 0 || strcmp(uri, M1520D_URI) != 0)
+        return false;
+    snprintf(driver->make_and_model, sizeof(driver->make_and_model), "%s", MODEL);
+    driver->status_cb = printer_status;
+    driver->rstartjob_cb = start_job;
+    driver->rstartpage_cb = start_page;
+    driver->rwriteline_cb = raster_line;
+    driver->rendpage_cb = end_page;
+    driver->rendjob_cb = end_job;
+    driver->kind = PAPPL_KIND_DOCUMENT;
+    driver->ppm = 22;
+    driver->quality_default = IPP_QUALITY_NORMAL;
+    driver->color_supported = driver->color_default = PAPPL_COLOR_MODE_MONOCHROME;
+    driver->raster_types = driver->force_raster_type = PAPPL_PWG_RASTER_TYPE_BLACK_1;
+    driver->num_resolution = 1;
+    driver->x_resolution[0] = driver->y_resolution[0] = PRINT_DPI;
+    driver->x_default = driver->y_default = PRINT_DPI;
+    driver->duplex = PAPPL_DUPLEX_NORMAL;
+    driver->sides_supported = PAPPL_SIDES_ONE_SIDED | PAPPL_SIDES_TWO_SIDED_LONG_EDGE |
+        PAPPL_SIDES_TWO_SIDED_SHORT_EDGE;
+    driver->sides_default = PAPPL_SIDES_ONE_SIDED;
+    driver->left_right = driver->bottom_top = MARGIN_100TH_MM;
+    driver->num_media = (int)m1520d_media_count;
+    for (size_t idx = 0; idx < m1520d_media_count; ++idx)
+        driver->media[idx] = m1520d_media[idx].name;
+    driver->num_source = driver->num_type = driver->num_bin = 1;
+    driver->source[0] = "main";
+    driver->type[0] = "stationery";
+    driver->bin[0] = "face-down";
+    pappl_media_col_t *ready = &driver->media_ready[0];
+    pwg_media_t *a4 = pwgMediaForPWG(m1520d_media[0].name);
+    snprintf(ready->size_name, sizeof(ready->size_name), "%s", a4->pwg);
+    snprintf(ready->source, sizeof(ready->source), "%s", driver->source[0]);
+    snprintf(ready->type, sizeof(ready->type), "%s", driver->type[0]);
+    ready->size_width = a4->width;
+    ready->size_length = a4->length;
+    ready->left_margin = ready->right_margin = MARGIN_100TH_MM;
+    ready->top_margin = ready->bottom_margin = MARGIN_100TH_MM;
+    driver->media_default = *ready;
+    *attributes = NULL;
+    return true;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && strcmp(argv[1], "probe") == 0)
+        return m1520d_probe_usb() ? EXIT_SUCCESS : EXIT_FAILURE;
+    if ((argc != 3 && argc != 4) || strcmp(argv[1], "serve") != 0) {
+        fprintf(stderr, "Usage: %s probe | serve SPOOL_DIRECTORY [PORT]\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+    char *end = NULL;
+    long port = argc == 4 ? strtol(argv[3], &end, 10) : DEFAULT_PORT;
+    if ((argc == 4 && (*argv[3] == '\0' || *end != '\0')) || port < 1024 || port > 65535) {
+        fputs("Choose a port from 1024 to 65535.\n", stderr);
+        return EXIT_FAILURE;
+    }
+    umask(0077);
+    if (mkdir(argv[2], 0700) != 0 && errno != EEXIST) {
+        perror("spool directory");
+        return EXIT_FAILURE;
+    }
+    pappl_system_t *system = papplSystemCreate(PAPPL_SOPTIONS_NO_TLS, MODEL, (int)port,
+        NULL, argv[2], "-", PAPPL_LOGLEVEL_INFO, NULL, false);
+    if (system == NULL)
+        return EXIT_FAILURE;
+    if (!papplSystemAddListeners(system, "127.0.0.1")) {
+        papplSystemDelete(system);
+        return EXIT_FAILURE;
+    }
+    papplSystemSetMaxClients(system, 16);
+    m1520d_register_usb();
+    pappl_pr_driver_t drivers[] = {{DRIVER, MODEL, M1520D_DEVICE_ID, NULL}};
+    papplSystemSetPrinterDrivers(system, 1, drivers, NULL, NULL, driver_callback, NULL);
+    pappl_printer_t *printer = papplPrinterCreate(system, 1, MODEL, DRIVER,
+        M1520D_DEVICE_ID, M1520D_URI);
+    if (printer == NULL) {
+        papplSystemDelete(system);
+        return EXIT_FAILURE;
+    }
+    papplPrinterSetDNSSDName(printer, NULL);
+    papplSystemSetDNSSDName(system, NULL);
+    papplSystemSetDefaultPrinterID(system, 1);
+    papplSystemRun(system);
+    papplSystemDelete(system);
+    return EXIT_SUCCESS;
+}

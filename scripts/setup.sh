@@ -1,0 +1,95 @@
+#!/bin/sh
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+UID_NUMBER=$(id -u)
+LABEL=io.github.m1520d.printer
+QUEUE=Lenovo_M1520D_Native
+PORT=18631
+URI="ipp://127.0.0.1:$PORT/ipp/print"
+DATA="$HOME/Library/Application Support/Lenovo M1520D Native"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+SERVICE="gui/$UID_NUMBER/$LABEL"
+
+existing_uri() {
+    LC_ALL=C /usr/bin/lpstat -v "$QUEUE" 2>/dev/null | sed 's/^[^:]*: //'
+}
+
+case "${1:-install}" in
+install)
+    if [ "$(uname -m)" != arm64 ] || [ "$UID_NUMBER" -eq 0 ]; then
+        echo 'Run this from a regular Apple silicon macOS login, without sudo.' >&2
+        exit 1
+    fi
+    case "$(sw_vers -productVersion)" in
+        27.0*|27.1|27.1.*|26.*|25.*|15.*|14.*|13.*|12.*|11.*)
+            echo 'This build requires macOS 27.2 or newer.' >&2
+            exit 1 ;;
+    esac
+    test -x "$ROOT/build/m1520d-printer" || {
+        echo 'Missing build/m1520d-printer. Run make deps && make, or use the compiled release.' >&2
+        exit 1
+    }
+    old_uri=$(existing_uri)
+    if [ -n "$old_uri" ] && [ "$old_uri" != "$URI" ]; then
+        echo "The CUPS queue $QUEUE belongs to another device." >&2
+        exit 1
+    fi
+    # Install into this login account and use a separate CUPS printer queue.
+    umask 077
+    mkdir -p "$DATA" "$HOME/Library/LaunchAgents"
+    if launchctl print "$SERVICE" >/dev/null 2>&1; then
+        launchctl bootout "$SERVICE"
+    fi
+    install -m 755 "$ROOT/build/m1520d-printer" "$DATA/m1520d-printer.new"
+    mv -f "$DATA/m1520d-printer.new" "$DATA/m1520d-printer"
+    tmp_plist=$(mktemp "$PLIST.XXXXXX")
+    trap 'rm -f "$tmp_plist"' EXIT HUP INT TERM
+    plutil -create xml1 "$tmp_plist"
+    plutil -insert Label -string "$LABEL" "$tmp_plist"
+    plutil -insert ProgramArguments -array "$tmp_plist"
+    plutil -insert ProgramArguments.0 -string "$DATA/m1520d-printer" "$tmp_plist"
+    plutil -insert ProgramArguments.1 -string serve "$tmp_plist"
+    plutil -insert ProgramArguments.2 -string "$DATA/spool" "$tmp_plist"
+    plutil -insert ProgramArguments.3 -string "$PORT" "$tmp_plist"
+    plutil -insert RunAtLoad -bool YES "$tmp_plist"
+    plutil -insert KeepAlive -bool YES "$tmp_plist"
+    plutil -insert StandardOutPath -string "$DATA/service.log" "$tmp_plist"
+    plutil -insert StandardErrorPath -string "$DATA/service.log" "$tmp_plist"
+    mv "$tmp_plist" "$PLIST"
+    launchctl bootstrap "gui/$UID_NUMBER" "$PLIST"
+    attempt=0
+    until launchctl print "$SERVICE" 2>/dev/null | grep -q 'state = running' &&
+          ipptool -q -T 2 "$URI" /usr/share/cups/ipptool/get-printer-attributes.test >/dev/null 2>&1; do
+        attempt=$((attempt + 1))
+        if [ "$attempt" -eq 8 ]; then
+            echo "The printer service did not start. See $DATA/service.log" >&2
+            launchctl bootout "$SERVICE" 2>/dev/null || true
+            exit 1
+        fi
+        sleep 1
+    done
+    if ! /usr/sbin/lpadmin -p "$QUEUE" -D 'Lenovo M1520D (Native)' -v "$URI" \
+        -m everywhere -o printer-is-shared=false -E; then
+        echo 'macOS could not add the queue. Try adding the IPP address in Printers & Scanners.' >&2
+        printf '%s\n' "$URI" >&2
+        exit 1
+    fi
+    /usr/bin/lpstat -v "$QUEUE"
+    ;;
+uninstall)
+    old_uri=$(existing_uri)
+    if [ "$old_uri" = "$URI" ]; then
+        /usr/sbin/lpadmin -x "$QUEUE"
+    fi
+    if launchctl print "$SERVICE" >/dev/null 2>&1; then
+        launchctl bootout "$SERVICE"
+    fi
+    rm -f "$PLIST" "$DATA/m1520d-printer" "$DATA/m1520d-printer.new"
+    echo 'Removed the native printer service and its print queue.'
+    ;;
+status)
+    /usr/bin/lpstat -v "$QUEUE"
+    ipptool -q -T 2 "$URI" /usr/share/cups/ipptool/get-printer-attributes.test
+    ;;
+*) echo "Usage: $0 [install|status|uninstall]" >&2; exit 2 ;;
+esac

@@ -1,0 +1,29 @@
+DEPS ?= .deps
+TARGET ?= 27.2
+CC = xcrun clang
+CFLAGS = -std=c11 -O2 -Wall -Wextra -Werror -arch arm64 -mmacosx-version-min=$(TARGET)
+PAPPL = $(DEPS)/pappl
+USB = $(DEPS)/libusb-1.0.30
+SSL = $(DEPS)/openssl-3.5.10
+LIBRARIES = $(PAPPL)/pappl/libpappl.a $(USB)/libusb/.libs/libusb-1.0.a $(SSL)/libssl.a $(SSL)/libcrypto.a
+SOURCES = src/main.c src/lhpl.c src/usb.c vendor/jbig/jbig85.c vendor/jbig/jbig_ar.c
+FRAMEWORKS = -framework AppKit -framework CoreFoundation -framework SystemConfiguration \
+             -framework IOKit -framework Security
+
+.PHONY: all deps test
+all: build/m1520d-printer
+
+deps:
+	MACOSX_DEPLOYMENT_TARGET=$(TARGET) ./scripts/build-deps.sh '$(DEPS)'
+
+build/m1520d-printer: $(SOURCES) src/lhpl.h src/usb.h $(LIBRARIES)
+	mkdir -p build
+	$(CC) $(CFLAGS) -I'$(PAPPL)' -I'$(USB)/libusb' -Ivendor/jbig $(SOURCES) \
+	    $(foreach library,$(LIBRARIES),'$(library)') -lcups -lpam -lz $(FRAMEWORKS) -o $@
+
+build/test-lhpl: tests/test_lhpl.c src/lhpl.c vendor/jbig/jbig85.c vendor/jbig/jbig_ar.c
+	mkdir -p build
+	$(CC) $(CFLAGS) -Isrc -Ivendor/jbig $^ -o $@
+
+test: build/test-lhpl
+	./build/test-lhpl

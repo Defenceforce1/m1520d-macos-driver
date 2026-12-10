@@ -1,0 +1,26 @@
+#ifndef M1520D_LHPL_H
+#define M1520D_LHPL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+struct m1520d_media {
+    const char *name;
+    unsigned raster_width;
+    unsigned raster_height;
+    uint16_t width_tenth_mm;
+    uint16_t height_tenth_mm;
+};
+
+extern const struct m1520d_media m1520d_media[];
+extern const size_t m1520d_media_count;
+
+typedef bool (*lhpl_write_fn)(void *context, const void *data, size_t length);
+
+bool lhpl_start_job(lhpl_write_fn write, void *context, unsigned copies, bool duplex, unsigned dpi);
+bool lhpl_print_page(lhpl_write_fn write, void *context, const struct m1520d_media *media,
+    unsigned dpi, const unsigned char *bitmap);
+bool lhpl_end_job(lhpl_write_fn write, void *context);
+
+#endif
