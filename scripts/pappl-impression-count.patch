@@ -1,0 +1,41 @@
+--- a/pappl/printer.h
++++ b/pappl/printer.h
+@@ -285,6 +285,7 @@
+   pappl_sides_t		sides;			// "sides" value
+   int			num_vendor;		// Number of vendor options
+   cups_option_t		*vendor;		// Vendor options
++  bool			raster_page_skipped;	// End-page callback produced no output
+ };
+ 
+ struct pappl_pr_driver_data_s		// Printer driver data
+--- a/pappl/job-process.c
++++ b/pappl/job-process.c
+@@ -594,6 +594,7 @@
+   int			job_pages_per_set;
+ 					// "job-pages-per-set" value, if any
+   unsigned		next_copy;	// Next copy boundary
++  bool			skipped = false;	// A page did not produce an impression
+ 
+ 
+   // The receiving client may already be disconnected.
+@@ -822,7 +823,10 @@
+       break;
+     }
+ 
+-    papplJobSetImpressionsCompleted(job, 1);
++    if (options->raster_page_skipped)
++      skipped = true;
++    else
++      papplJobSetImpressionsCompleted(job, 1);
+ 
+     papplSystemAddEvent(printer->system, printer, job, PAPPL_EVENT_JOB_PROGRESS, NULL);
+ 
+@@ -856,6 +860,8 @@
+ 
+   if (!(printer->driver_data.rendjob_cb)(job, options, job->printer->device))
+     job->state = IPP_JSTATE_ABORTED;
++  else if (skipped && !job->is_canceled && job->state == IPP_JSTATE_PROCESSING)
++    papplJobSetImpressions(job, papplJobGetImpressionsCompleted(job));
+   else if (header_pages == 0 && job_pages_per_set == 0)
+     papplJobSetImpressions(job, (int)page);
+ 

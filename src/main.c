@@ -370,6 +370,7 @@ static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
     pappl_device_t *device, unsigned page)
 {
     struct raster_job *state = papplJobGetData(job);
+    bool sent = false;
     bool ok = !state->failed && state->rows == state->media.raster_height;
     if (ok && !papplJobIsCanceled(job)) {
         if (state->skip_blank && page_is_blank(state)) {
@@ -392,6 +393,7 @@ static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
                 ok = lhpl_print_page(write_device, device, &state->media, state->x_dpi, state->paper_type, state->bitmap);
                 // PAPPL may buffer small writes. Count the page only after the USB transfer.
                 papplDeviceFlush(device);
+                sent = ok;
             }
         }
     }
@@ -403,6 +405,7 @@ static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
     state->bitmap = NULL;
     free(state->first_row);
     state->first_row = NULL;
+    options->raster_page_skipped = !sent || !ok;
     state->failed = !ok;
     return ok;
 }

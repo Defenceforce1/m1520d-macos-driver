@@ -165,16 +165,52 @@ final class PrintJobModel: ObservableObject {
                 message = "找不到本机 M1520D 打印队列。请检查驱动安装。"
                 return
             }
+            let effectiveSides = canDuplex ? sides : "one-sided"
+            var submittedFile = file
+            var removed = 0
+            var printWorkspace: TemporaryWorkspace?
+            defer { withExtendedLifetime(printWorkspace) {} }
+            if effectiveSides == "one-sided", await skipBlankBeforeSubmitting() {
+                let temporary = try TemporaryWorkspace(prefix: "M1520D-print")
+                let filtered = temporary.directory.appendingPathComponent("document.pdf")
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try BlankPDFPages.removeConfirmedBlanks(from: file, to: filtered)
+                }.value
+                switch result {
+                case .unchanged:
+                    break
+                case .removed(let pages):
+                    submittedFile = filtered
+                    removed = pages
+                    printWorkspace = temporary
+                case .allBlank:
+                    message = "已跳过全部空白页。"
+                    self.file = nil
+                    workspace = nil
+                    return
+                }
+            }
             let reply = try await runSettingsCommand(URL(fileURLWithPath: "/usr/bin/lp"), arguments: [
                 "-d", queue, "-t", title + suffix, "-n", String(copies),
                 "-o", "media=\(paper.size)", "-o", "MediaType=\(stock)", "-o", "print-quality=\(quality)",
-                "-o", "sides=\(canDuplex ? sides : "one-sided")", file.path,
+                "-o", "sides=\(effectiveSides)", submittedFile.path,
             ])
-            message = "已提交到打印队列。\(reply)"
+            let skipped = removed > 0 ? "已跳过 \(removed) 页空白。 " : ""
+            message = skipped + "已提交到打印队列。\(reply)"
             self.file = nil
             workspace = nil
         } catch {
             message = "无法提交打印。\(error.localizedDescription)"
+        }
+    }
+
+    private func skipBlankBeforeSubmitting() async -> Bool {
+        switch skipBlank {
+        case .on: return true
+        case .off: return false
+        case .useSaved:
+            guard let script = Bundle.main.url(forResource: "setup", withExtension: "sh") else { return false }
+            return (try? await SettingsStore(script: script).pages().skipBlank) ?? false
         }
     }
 }

@@ -86,7 +86,7 @@
 
 补纸后如果设备仍提示进纸故障，可按机身「开始」键一次。实机测试中，按键后先前已交给打印机的测试页和 Mac 队列里等待的测试页各出了一张。空托盘可能直到开始进纸时才报错，先看恢复后的出纸情况再补打。[联想 M1520D 用户手册，第 82 页](https://pro.lenovoimage.com/Manuals/M100_Series_Manuals_20210518102743.pdf#page=87)
 
-每页的 USB 传输完成后才增加队列计数。传输中断时，队列报告 USB 错误并保留已传输页数，重连后继续下一份作业。已开始传输的任务请核对纸上的页码后按需重打。已用模拟 USB 核对第一页中断时计零页、第二页中断时计一页。
+每页的 USB 传输完成后才增加驱动的完成页数。单面作业跳过的空白页不计入其中。「本次打印」会在提交前移除能确认的 PDF 空白页，Mac 队列据此计数。直接从其他应用提交时，Mac 队列仍可能按原稿统计。传输中断时，队列报告 USB 错误并保留已传输页数，重连后继续下一份作业。已开始传输的任务请核对纸上的页码后按需重打。已用模拟 USB 核对第一页中断时计零页、第二页中断时计一页。
 
 如果 macOS 拦截下载的预编译程序，可以从源码在本机编译。安装脚本在当前用户的 `Library/Application Support/Lenovo M1520D Native` 目录保存服务日志。
 
@@ -216,8 +216,8 @@ ipptool -t ipp://127.0.0.1:28631/ipp/print /usr/share/cups/ipptool/get-printer-a
 社区 ZIP 中的应用使用临时签名。要制作正式签名的 DMG，准备有效的 Developer ID Application 签名证书，以及通过 `xcrun notarytool store-credentials` 保存在钥匙串的公证配置。对解压后的完整安装包运行以下命令，输出路径放在安装包目录之外。
 
 ```sh
-./scripts/notarize-release.sh ./m1520d-macos-driver-0.18.0-arm64 \
-  ./m1520d-macos-driver-0.18.0-arm64.dmg \
+./scripts/notarize-release.sh ./m1520d-macos-driver-0.18.1-arm64 \
+  ./m1520d-macos-driver-0.18.1-arm64.dmg \
   'Developer ID Application: Your Name (TEAMID)' m1520d-notary
 ```
 

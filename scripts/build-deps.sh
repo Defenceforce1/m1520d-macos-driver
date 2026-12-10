@@ -48,10 +48,21 @@ if [ ! -d "$DEPS/pappl" ]; then
         https://github.com/michaelrsweet/pappl.git "$DEPS/pappl"
 fi
 [ "$(git -C "$DEPS/pappl" rev-parse HEAD)" = '33e5c2fd340d4b65631e60df235ae744551df8d5' ]
-for patch in pappl-listener.patch pappl-bonjour.patch pappl-raster.patch pappl-tone.patch pappl-spool-raster.patch pappl-custom-media.patch pappl-queue-recovery.patch; do
-    if ! git -C "$DEPS/pappl" apply --reverse --check "$ROOT/scripts/$patch" 2>/dev/null; then
-        git -C "$DEPS/pappl" apply "$ROOT/scripts/$patch"
+newest_first=
+for patch in pappl-listener.patch pappl-bonjour.patch pappl-raster.patch pappl-tone.patch pappl-spool-raster.patch pappl-custom-media.patch pappl-queue-recovery.patch pappl-impression-count.patch; do
+    newest_first="$patch $newest_first"
+done
+# The patches are applied as an ordered series. Newer patches can change the
+# context of older ones, so find the installed prefix from the newest end.
+pending=
+for patch in $newest_first; do
+    if git -C "$DEPS/pappl" apply --reverse --check "$ROOT/scripts/$patch" 2>/dev/null; then
+        break
     fi
+    pending="$patch $pending"
+done
+for patch in $pending; do
+    git -C "$DEPS/pappl" apply "$ROOT/scripts/$patch"
 done
 (cd "$DEPS/pappl"
  if [ ! -f Makedefs ]; then
