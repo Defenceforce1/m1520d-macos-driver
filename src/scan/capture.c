@@ -24,16 +24,25 @@ struct ScanFormat {
     unsigned capture_y_dpi;
     unsigned capture_width;
     unsigned capture_lines;
-    unsigned scale;
+    unsigned source_step;
+    unsigned output_step;
 };
 
 // USB extents for an A4 platen scan, as selected by the factory driver.
 static const struct ScanFormat formats[] = {
-    {"150", PREVIEW_WIDTH, 1753, 300, 300, 2496, 3512, 2},
-    {"300", 2480, 3506, 300, 300, 2496, 3507, 1},
-    {"600", 4960, 7012, 600, 600, 4960, 7015, 1},
-    {"1200", 9920, 7012, 1200, 600, 9952, 7017, 1},
+    {"75", 620, 876, 300, 300, 2496, 3512, 4, 1},
+    {"100", 826, 1168, 300, 300, 2496, 3512, 3, 1},
+    {"150", PREVIEW_WIDTH, 1753, 300, 300, 2496, 3512, 2, 1},
+    {"200", 1653, 2337, 300, 300, 2496, 3512, 3, 2},
+    {"300", 2480, 3506, 300, 300, 2496, 3507, 1, 1},
+    {"600", 4960, 7012, 600, 600, 4960, 7015, 1, 1},
+    {"1200", 9920, 7012, 1200, 600, 9952, 7017, 1, 1},
 };
+
+static unsigned source_extent(unsigned length, const struct ScanFormat *format)
+{
+    return (length * format->source_step + format->output_step - 1) / format->output_step;
+}
 
 enum ScannerStatus {
     SCANNER_READY = 0,
@@ -157,7 +166,7 @@ static bool scan_page(libusb_device_handle *usb, const struct ScanFormat *format
         if (!transfer(usb, INPUT_ENDPOINT, header, sizeof(header), 15000))
             return false;
         if (header[0] == 's') {
-            if (header[1] == SCANNER_READY && received >= stride * format->output_height * format->scale &&
+            if (header[1] == SCANNER_READY && received >= stride * source_extent(format->output_height, format) &&
                 received % stride == 0)
                 return true;
             fprintf(stderr, "Incomplete scan: %s (status 0x%02x, %zu bytes).\n",
@@ -179,14 +188,41 @@ static bool scan_page(libusb_device_handle *usb, const struct ScanFormat *format
 static bool has_scan_samples(const unsigned char *source, const struct ScanFormat *format, unsigned channels)
 {
     size_t stride = (size_t)format->capture_width * channels;
-    size_t valid_bytes = (size_t)format->output_width * format->scale * channels;
-    for (unsigned y = 0; y < format->output_height * format->scale; ++y) {
+    size_t valid_bytes = (size_t)source_extent(format->output_width, format) * channels;
+    for (unsigned y = 0; y < source_extent(format->output_height, format); ++y) {
         const unsigned char *row = source + y * stride;
         for (size_t x = 0; x < valid_bytes; ++x) {
             if (row[x] != 0) return true;
         }
     }
     return false;
+}
+
+// Average the source area covered by each output pixel, including fractional edge samples.
+static void resize_row(unsigned char *target, const unsigned char *source, size_t stride,
+    const struct ScanFormat *format, unsigned y, unsigned channels)
+{
+    unsigned step = format->source_step, unit = format->output_step;
+    unsigned top = y * step, bottom = top + step;
+    for (unsigned x = 0; x < format->output_width; ++x) {
+        unsigned left = x * step, right = left + step;
+        unsigned total[3] = {0};
+        for (unsigned sy = top / unit; sy * unit < bottom; ++sy) {
+            unsigned y1 = sy * unit < top ? top : sy * unit;
+            unsigned y2 = (sy + 1) * unit > bottom ? bottom : (sy + 1) * unit;
+            const unsigned char *row = source + sy * stride;
+            for (unsigned sx = left / unit; sx * unit < right; ++sx) {
+                unsigned x1 = sx * unit < left ? left : sx * unit;
+                unsigned x2 = (sx + 1) * unit > right ? right : (sx + 1) * unit;
+                unsigned weight = (x2 - x1) * (y2 - y1);
+                for (unsigned c = 0; c < channels; ++c)
+                    total[c] += row[sx * channels + c] * weight;
+            }
+        }
+        unsigned area = step * step;
+        for (unsigned c = 0; c < channels; ++c)
+            target[x * channels + c] = (unsigned char)((total[c] + area / 2) / area);
+    }
 }
 
 static bool write_image(const unsigned char *source, const struct ScanFormat *format, unsigned channels)
@@ -201,19 +237,11 @@ static bool write_image(const unsigned char *source, const struct ScanFormat *fo
 
     size_t stride = (size_t)format->capture_width * channels;
     size_t row_size = (size_t)format->output_width * channels;
-    unsigned char scaled[PREVIEW_WIDTH * 3];
+    unsigned char scaled[1653 * 3]; // The widest resized row is the 200 dpi RGB row.
     for (unsigned y = 0; y < format->output_height; ++y) {
-        const unsigned char *row = source + y * stride * format->scale;
-        if (format->scale == 2) {
-            const unsigned char *next = row + stride;
-            for (unsigned x = 0; x < format->output_width; ++x) {
-                size_t sample = (size_t)x * channels * 2;
-                for (unsigned channel = 0; channel < channels; ++channel) {
-                    size_t i = sample + channel;
-                    unsigned sum = (unsigned)row[i] + row[i + channels] + next[i] + next[i + channels];
-                    scaled[x * channels + channel] = (unsigned char)((sum + 2) / 4);
-                }
-            }
+        const unsigned char *row = source + y * stride;
+        if (format->source_step != format->output_step) {
+            resize_row(scaled, source, stride, format, y, channels);
             row = scaled;
         }
         if (fwrite(row, 1, row_size, stdout) != row_size) return false;
@@ -231,7 +259,7 @@ int main(int argc, char **argv)
     const char *mode = argc == 3 ? argv[2] : "gray";
     bool rgb = strcmp(mode, "rgb") == 0;
     if ((argc != 1 && argc != 3) || format == NULL || (!rgb && strcmp(mode, "gray") != 0)) {
-        fprintf(stderr, "Usage: %s [150|300|600|1200 gray|rgb] > scan.pnm\n", argv[0]);
+        fprintf(stderr, "Usage: %s [75|100|150|200|300|600|1200 gray|rgb] > scan.pnm\n", argv[0]);
         return EXIT_FAILURE;
     }
     unsigned channels = rgb ? 3 : 1;

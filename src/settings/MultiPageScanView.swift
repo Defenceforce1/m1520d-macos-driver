@@ -43,6 +43,10 @@ struct MultiPageScanView: View {
             .padding(.vertical, 11)
         }
         .frame(minWidth: 680, minHeight: 450)
+        .onChange(of: model.selection) {
+            model.cropping = false
+            model.cropDraft = nil
+        }
     }
 
     private var captureControls: some View {
@@ -59,6 +63,10 @@ struct MultiPageScanView: View {
                 }
             }
             .fixedSize()
+            if model.mode == .blackAndWhite {
+                Stepper("黑白阈值 \(model.threshold)", value: $model.threshold, in: 0...255)
+                    .fixedSize()
+            }
             Spacer()
             Button("扫描一页") { Task { await model.scan() } }
                 .buttonStyle(.borderedProminent)
@@ -119,17 +127,67 @@ struct MultiPageScanView: View {
 
     @ViewBuilder private var preview: some View {
         if let index = model.selectedIndex {
-            Image(decorative: model.pages[index].thumbnail, scale: 1)
-                .resizable()
-                .scaledToFit()
-                .accessibilityLabel("第 \(index + 1) 页预览")
-                .padding(18)
+            let page = model.pages[index]
+            VStack(spacing: 0) {
+                HStack {
+                    Button(model.cropping ? "取消裁剪" : "裁剪…") {
+                        model.cropping.toggle()
+                        model.cropDraft = nil
+                    }
+                    Button("恢复整页") { model.clearCrop() }
+                        .disabled(page.crop == nil)
+                    Spacer()
+                    if model.cropping { Text("在预览上拖选保留区域").font(.subheadline) }
+                }
+                .disabled(model.busy)
+                .padding(12)
+                GeometryReader { geometry in
+                    let width = min(geometry.size.width, geometry.size.height * 210 / 297)
+                    let paper = CGSize(width: width, height: width * 297 / 210)
+                    ZStack {
+                        Image(decorative: page.thumbnail, scale: 1)
+                            .resizable()
+                        if let crop = model.cropDraft ?? page.crop {
+                            let rect = CGRect(x: crop.minX * paper.width, y: crop.minY * paper.height,
+                                              width: crop.width * paper.width, height: crop.height * paper.height)
+                            Path { path in
+                                path.addRect(CGRect(origin: .zero, size: paper))
+                                path.addRect(rect)
+                            }
+                            .fill(.black.opacity(0.52), style: FillStyle(eoFill: true))
+                            Path { $0.addRect(rect) }.stroke(.white, lineWidth: 1)
+                        }
+                    }
+                    .frame(width: paper.width, height: paper.height)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0)
+                        .onChanged { drag in
+                            guard model.cropping, !model.busy, paper.width > 0 else { return }
+                            model.cropDraft = cropRect(drag.startLocation, drag.location, on: paper)
+                        }
+                        .onEnded { _ in
+                            if model.cropping { model.finishCrop() }
+                        })
+                    .accessibilityLabel("第 \(index + 1) 页预览")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .padding([.horizontal, .bottom], 16)
+            }
         } else if model.pages.isEmpty {
             ContentUnavailableView("多页扫描", systemImage: "doc.viewfinder",
                                    description: Text("将文稿字面朝下放在玻璃上，点按「扫描一页」。"))
         } else {
             ContentUnavailableView("请选择要预览的页", systemImage: "doc")
         }
+    }
+
+    private func cropRect(_ start: CGPoint, _ end: CGPoint, on paper: CGSize) -> CGRect {
+        let left = max(0, min(paper.width, min(start.x, end.x)))
+        let right = max(0, min(paper.width, max(start.x, end.x)))
+        let top = max(0, min(paper.height, min(start.y, end.y)))
+        let bottom = max(0, min(paper.height, max(start.y, end.y)))
+        return CGRect(x: left / paper.width, y: top / paper.height,
+                      width: (right - left) / paper.width, height: (bottom - top) / paper.height)
     }
 
     private func chooseDestination() {

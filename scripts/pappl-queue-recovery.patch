@@ -1,0 +1,621 @@
+--- a/pappl/Makefile
++++ b/pappl/Makefile
+@@ -28,6 +28,7 @@
+ 		job-filter.o \
+ 		job-ipp.o \
+ 		job-process.o \
++		job-recovery.o \
+ 		job.o \
+ 		link.o \
+ 		loc.o \
+--- a/pappl/job.h
++++ b/pappl/job.h
+@@ -57,6 +57,7 @@
+ // Functions...
+ //
+ 
++extern bool		papplJobStartOutput(pappl_job_t *job) _PAPPL_PUBLIC;
+ extern void		papplJobCancel(pappl_job_t *job) _PAPPL_PUBLIC;
+ extern pappl_pr_options_t *papplJobCreatePrintOptions(pappl_job_t *job, unsigned num_pages, bool color) _PAPPL_PUBLIC;
+ extern pappl_job_t	*papplJobCreateWithFile(pappl_printer_t *printer, const char *username, const char *format, const char *job_name, int num_options, cups_option_t *options, const char *filename);
+--- a/pappl/printer.h
++++ b/pappl/printer.h
+@@ -386,6 +386,7 @@
+ extern void		papplPrinterCloseDevice(pappl_printer_t *printer) _PAPPL_PUBLIC;
+ 
+ extern pappl_printer_t	*papplPrinterCreate(pappl_system_t *system, int printer_id, const char *printer_name, const char *driver_name, const char *device_id, const char *device_uri) _PAPPL_PUBLIC;
++extern bool		papplPrinterEnableQueueRecovery(pappl_printer_t *printer) _PAPPL_PUBLIC;
+ extern void		papplPrinterDelete(pappl_printer_t *printer) _PAPPL_PUBLIC;
+ extern void		papplPrinterDisable(pappl_printer_t *printer) _PAPPL_PUBLIC;
+ extern void		papplPrinterEnable(pappl_printer_t *printer) _PAPPL_PUBLIC;
+--- a/pappl/job-private.h
++++ b/pappl/job-private.h
+@@ -30,6 +30,8 @@
+ 			*format;		// "document-format" value
+   ipp_jstate_t		state;			// "job-state" value
+   pappl_jreason_t	state_reasons;		// "job-state-reasons" values
++  bool			recoverable;		// Durable job that has not reached output
++  bool			output_record;		// Durable marker for this process starting USB output
+   bool			is_canceled;		// Has this job been canceled?
+   char			*message;		// "job-state-message" value
+   pappl_loglevel_t	msglevel;		// "job-state-message" log level
+@@ -77,7 +79,11 @@
+ extern bool		_papplJobRetainNoLock(pappl_job_t *job, const char *username, const char *until, int until_interval, time_t until_time) _PAPPL_PRIVATE;
+ extern void		_papplJobSetRetain(pappl_job_t *job) _PAPPL_PRIVATE;
+ extern void		_papplJobSetState(pappl_job_t *job, ipp_jstate_t state) _PAPPL_PRIVATE;
+-extern void		_papplJobSubmitFile(pappl_job_t *job, const char *filename) _PAPPL_PRIVATE;
++extern bool		_papplJobReserveID(pappl_printer_t *printer) _PAPPL_PRIVATE;
++extern bool		_papplJobSavePending(pappl_job_t *job) _PAPPL_PRIVATE;
++extern bool		_papplJobForgetPending(pappl_job_t *job) _PAPPL_PRIVATE;
++extern void		_papplJobRemoveOutputRecord(pappl_job_t *job) _PAPPL_PRIVATE;
++extern bool		_papplJobSubmitFile(pappl_job_t *job, const char *filename) _PAPPL_PRIVATE;
+ extern bool		_papplJobValidateDocumentAttributes(pappl_client_t *client) _PAPPL_PRIVATE;
+ 
+ 
+--- a/pappl/printer-private.h
++++ b/pappl/printer-private.h
+@@ -45,6 +45,7 @@
+ {
+   pthread_rwlock_t	rwlock;			// Reader/writer lock
+   pappl_system_t	*system;		// Containing system
++  char			*recovery_dir;		// Persistent spool path, when enabled
+   int			printer_id;		// "printer-id" value
+   char			*name,			// "printer-name" value
+ 			*dns_sd_name,		// "printer-dns-sd-name" value
+--- a/pappl/printer.c
++++ b/pappl/printer.c
+@@ -725,6 +725,7 @@
+   cupsArrayDelete(printer->all_jobs);
+ 
+   // Free memory...
++  free(printer->recovery_dir);
+   free(printer->name);
+   free(printer->dns_sd_name);
+   free(printer->location);
+@@ -874,6 +875,8 @@
+ compare_active_jobs(pappl_job_t *a,	// I - First job
+                     pappl_job_t *b)	// I - Second job
+ {
++  if (a->printer->recovery_dir)
++    return (a->job_id - b->job_id);
+   return (b->job_id - a->job_id);
+ }
+ 
+--- a/pappl/job.c
++++ b/pappl/job.c
+@@ -78,6 +78,12 @@
+   _papplRWLockWrite(printer);
+ 
+   if (printer->max_active_jobs > 0 && (int)cupsArrayGetCount(printer->active_jobs) >= printer->max_active_jobs)
++  {
++    _papplRWUnlock(printer);
++    return (NULL);
++  }
++
++  if (!job_id && !_papplJobReserveID(printer))
+   {
+     _papplRWUnlock(printer);
+     return (NULL);
+@@ -248,7 +254,10 @@
+   papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Removing job from history.");
+ 
+   // Leave pending spool files only if this system saves state for a later run.
+-  if (job->state >= IPP_JSTATE_CANCELED || !job->system->save_cb)
++  if (job->recoverable && !job->is_canceled && job->state != IPP_JSTATE_CANCELED &&
++      _papplSystemIsShutdownNoLock(job->system))
++    free(job->filename);
++  else if (job->state >= IPP_JSTATE_CANCELED || !job->system->save_cb)
+     _papplJobRemoveFile(job);
+ 
+   // Free the rest of the job...
+@@ -409,6 +418,9 @@
+     if ((attr = ippFindAttribute(job->attrs, "job-hold-until-time", IPP_TAG_DATE)) != NULL)
+       ippDeleteAttribute(job->attrs, attr);
+   }
++
++  if (job->recoverable && !_papplJobSavePending(job))
++    return (false);
+ 
+   if (username)
+   {
+@@ -586,6 +598,9 @@
+   if ((attr = ippFindAttribute(job->attrs, "job-hold-until-time", IPP_TAG_DATE)) != NULL)
+     ippDeleteAttribute(job->attrs, attr);
+ 
++  if (job->recoverable && !_papplJobSavePending(job))
++    job->state = IPP_JSTATE_HELD;
++
+   if (username)
+     _papplSystemAddEventNoLock(job->system, job->printer, job, PAPPL_EVENT_JOB_STATE_CHANGED, "Job released by '%s'.", username);
+ }
+@@ -604,6 +619,10 @@
+ 					// Location of temporary files
+   size_t templen = strlen(tempdir);	// Length of temporary directory
+ 
++
++  _papplJobRemoveOutputRecord(job);
++  if (!_papplJobForgetPending(job))
++    papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unable to remove the job recovery record.");
+ 
+   // Only remove the file if it is in spool or temporary directory...
+   if (job->filename)
+@@ -792,7 +811,7 @@
+ // '_papplJobSubmitFile()' - Submit a file for printing.
+ //
+ 
+-void
++bool
+ _papplJobSubmitFile(
+     pappl_job_t *job,			// I - Job
+     const char  *filename)		// I - Filename
+@@ -860,53 +879,44 @@
+       job->format = job->printer->driver_data.format;
+   }
+ 
+-  // Save the print file information...
+-  if ((job->filename = strdup(filename)) != NULL)
+-  {
+-    if (!job->printer->hold_new_jobs && !(job->state_reasons & PAPPL_JREASON_JOB_HOLD_UNTIL_SPECIFIED))
+-    {
+-      // Process the job...
+-      job->state = IPP_JSTATE_PENDING;
+-
+-      _papplSystemAddEventNoLock(job->system, job->printer, job, PAPPL_EVENT_JOB_STATE_CHANGED, NULL);
+-
+-      _papplRWUnlock(job);
+-      _papplRWLockWrite(job->printer);
+-      _papplPrinterCheckJobsNoLock(job->printer);
+-      _papplRWUnlock(job->printer);
+-    }
+-    else
+-    {
+-      // Queue the job...
+-      _papplRWUnlock(job);
+-    }
+-  }
+-  else
+-  {
+-    // Abort the job...
+-    size_t dirlen = strlen(job->system->directory);
+-					// Length of spool directory
+-
+-    job->state     = IPP_JSTATE_ABORTED;
++  // Commit a complete document and its options before it is eligible to print.
++  if (job->state >= IPP_JSTATE_CANCELED || job->is_canceled)
++  {
++    _papplRWUnlock(job);
++    unlink(filename);
++    return (false);
++  }
++
++  if (!job->printer->hold_new_jobs && !(job->state_reasons & PAPPL_JREASON_JOB_HOLD_UNTIL_SPECIFIED))
++    job->state = IPP_JSTATE_PENDING;
++
++  if ((job->filename = strdup(filename)) == NULL || !_papplJobSavePending(job))
++  {
++    _papplJobRemoveFile(job);
++    job->state = IPP_JSTATE_ABORTED;
+     job->completed = time(NULL);
+-
+-    _papplSystemAddEventNoLock(job->system, job->printer, job, PAPPL_EVENT_JOB_COMPLETED, "Job aborted.");
+-
+     _papplRWUnlock(job);
+ 
+-    papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unable to allocate filename.");
+-
+-    if (!strncmp(filename, job->system->directory, dirlen) && filename[dirlen] == '/')
++    if (!strncmp(filename, job->system->directory, strlen(job->system->directory)) &&
++        filename[strlen(job->system->directory)] == '/')
+       unlink(filename);
+-
+     _papplRWLockWrite(job->printer);
+     cupsArrayRemove(job->printer->active_jobs, job);
+     cupsArrayAdd(job->printer->completed_jobs, job);
+     _papplRWUnlock(job->printer);
+-
+-    if (!job->system->clean_time)
+-      job->system->clean_time = time(NULL) + 60;
+-  }
++    return (false);
++  }
++
++  bool pending = job->state == IPP_JSTATE_PENDING;
++  _papplRWUnlock(job);
++
++  if (pending)
++  {
++    _papplRWLockWrite(job->printer);
++    _papplPrinterCheckJobsNoLock(job->printer);
++    _papplRWUnlock(job->printer);
++  }
++  return (true);
+ }
+ 
+ 
+@@ -922,6 +932,9 @@
+ 
+ 
+   papplLogPrinter(printer, PAPPL_LOGLEVEL_DEBUG, "Checking for new jobs to process.");
++
++  if (_papplSystemIsShutdownNoLock(printer->system))
++    return;
+ 
+   if (printer->device_in_use)
+   {
+--- a/pappl/job-ipp.c
++++ b/pappl/job-ipp.c
+@@ -105,8 +105,10 @@
+   cups_array_t		*ra;		// Attributes to send in response
+ 
+ 
++  const char *spool = job->printer->recovery_dir ? job->printer->recovery_dir : client->system->directory;
++
+   // Create a file for the request data...
+-  if ((job->fd = papplJobOpenFile(job, filename, sizeof(filename), client->system->directory, NULL, "w")) < 0)
++  if ((job->fd = papplJobOpenFile(job, filename, sizeof(filename), spool, NULL, "w")) < 0)
+   {
+     papplClientRespondIPP(client, IPP_STATUS_ERROR_INTERNAL, "Unable to create print file: %s", strerror(errno));
+ 
+@@ -165,7 +167,11 @@
+   job->fd = -1;
+ 
+   // Submit the job for processing...
+-  _papplJobSubmitFile(job, filename);
++  if (!_papplJobSubmitFile(job, filename))
++  {
++    papplClientRespondIPP(client, IPP_STATUS_ERROR_INTERNAL, "Unable to queue the complete document.");
++    return;
++  }
+ 
+   // Return the job info...
+   papplClientRespondIPP(client, IPP_STATUS_OK, NULL);
+--- a/pappl/job-process.c
++++ b/pappl/job-process.c
+@@ -1059,6 +1059,8 @@
+ 
+   if (job->is_canceled)
+     job->state = IPP_JSTATE_CANCELED;
++  else if (_papplSystemIsShutdownNoLock(job->system) && job->recoverable)
++    job->state = IPP_JSTATE_PENDING;
+   else if (job->state == IPP_JSTATE_PROCESSING)
+     job->state = IPP_JSTATE_COMPLETED;
+ 
+--- a/pappl/system.c
++++ b/pappl/system.c
+@@ -557,6 +557,13 @@
+       _papplPrinterRegisterDNSSDNoLock(printer);
+ 
+     _papplRWUnlock(printer);
++
++    if (printer->recovery_dir)
++    {
++      _papplRWLockWrite(printer);
++      _papplPrinterCheckJobsNoLock(printer);
++      _papplRWUnlock(printer);
++    }
+ 
+     // Start the raw socket listeners as needed...
+     if ((system->options & PAPPL_SOPTIONS_RAW_SOCKET) && printer->num_raw_listeners > 0)
+--- /dev/null
++++ b/pappl/job-recovery.c
+@@ -0,0 +1,320 @@
++#include "pappl-private.h"
++
++#include <dirent.h>
++#include <limits.h>
++
++static bool sync_directory(const char *directory)
++{
++  int fd = open(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++  if (fd < 0)
++    return (false);
++  bool ok = fsync(fd) == 0;
++  close(fd);
++  return (ok);
++}
++
++static bool path_for(char path[PATH_MAX], pappl_printer_t *printer, int id, const char *extension)
++{
++  int len = snprintf(path, PATH_MAX, "%s/%09d.%s", printer->recovery_dir, id, extension);
++  return (len > 0 && len < PATH_MAX);
++}
++
++// Commit a new file without exposing a partial record to the next service.
++static bool commit_record(int fd, bool ok, const char *temporary, const char *path, const char *directory)
++{
++  if (ok)
++    ok = fsync(fd) == 0;
++  if (close(fd))
++    ok = false;
++  if (ok)
++    ok = rename(temporary, path) == 0;
++  if (ok)
++    ok = sync_directory(directory);
++  if (!ok)
++    unlink(temporary);
++  return (ok);
++}
++
++bool _papplJobReserveID(pappl_printer_t *printer)
++{
++  if (!printer->recovery_dir)
++    return (true);
++  if (printer->next_job_id >= INT_MAX)
++    return (false);
++  char path[PATH_MAX], temporary[PATH_MAX];
++  const char *dir = printer->recovery_dir;
++  if (snprintf(path, sizeof(path), "%s/sequence", dir) >= (int)sizeof(path) ||
++      snprintf(temporary, sizeof(temporary), "%s/.sequence.XXXXXX", dir) >= (int)sizeof(temporary))
++    return (false);
++  int fd = mkstemp(temporary), next = printer->next_job_id + 1;
++  if (fd < 0)
++    return (false);
++  bool ok = write(fd, &next, sizeof(next)) == (ssize_t)sizeof(next);
++  return (commit_record(fd, ok, temporary, path, dir));
++}
++
++bool _papplJobSavePending(pappl_job_t *job)
++{
++  const char *dir = job->printer->recovery_dir;
++  const char *name = strrchr(job->filename, '/');
++  // Local PAPPL file submissions outside our queue keep their existing behavior.
++  if (!dir || !name || (size_t)(name - job->filename) != strlen(dir) || strncmp(job->filename, dir, strlen(dir)))
++    return (true);
++
++  int raw = open(job->filename, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++  if (raw < 0)
++    return (false);
++  bool ok = fsync(raw) == 0;
++  close(raw);
++  if (!ok)
++    return (false);
++
++  char path[PATH_MAX], temporary[PATH_MAX];
++  if (!path_for(path, job->printer, job->job_id, "ipp") ||
++      snprintf(temporary, sizeof(temporary), "%s/.job.XXXXXX", dir) >= (int)sizeof(temporary))
++    return (false);
++
++  ipp_t *record = ippNewRequest(IPP_OP_PRINT_JOB);
++  if (!record)
++    return (false);
++  ippAddString(record, IPP_TAG_OPERATION, IPP_TAG_NAME, "recovery-document", NULL, name + 1);
++  ippAddString(record, IPP_TAG_OPERATION, IPP_TAG_MIMETYPE, "recovery-format", NULL, job->format);
++  ippAddString(record, IPP_TAG_OPERATION, IPP_TAG_NAME, "recovery-owner", NULL, job->username);
++  ippAddBoolean(record, IPP_TAG_OPERATION, "recovery-held", job->state == IPP_JSTATE_HELD);
++  if (job->hold_until > 0)
++    ippAddDate(record, IPP_TAG_OPERATION, "recovery-hold-time", ippTimeToDate(job->hold_until));
++  _papplCopyAttributes(record, job->attrs, NULL, IPP_TAG_JOB, 0);
++
++  int fd = mkstemp(temporary);
++  if (fd >= 0)
++  {
++    ok = ippWriteFile(fd, record) == IPP_STATE_DATA;
++    ok = commit_record(fd, ok, temporary, path, dir);
++  }
++  else
++    ok = false;
++  ippDelete(record);
++  // Mark the job even when rename succeeded but the following sync failed.
++  job->recoverable = ok || access(path, F_OK) == 0;
++  if (!ok)
++    papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unable to commit job to the recovery queue.");
++  return (ok);
++}
++
++bool _papplJobForgetPending(pappl_job_t *job)
++{
++  if (!job->recoverable)
++    return (true);
++  char path[PATH_MAX];
++  if (!path_for(path, job->printer, job->job_id, "ipp") ||
++      (unlink(path) && errno != ENOENT) || !sync_directory(job->printer->recovery_dir))
++    return (false);
++  job->recoverable = false;
++  return (true);
++}
++
++void _papplJobRemoveOutputRecord(pappl_job_t *job)
++{
++  char path[PATH_MAX];
++  if (job->output_record && path_for(path, job->printer, job->job_id, "out"))
++    unlink(path);
++}
++
++bool papplJobStartOutput(pappl_job_t *job)
++{
++  char pending[PATH_MAX], output[PATH_MAX];
++  _papplRWLockWrite(job);
++  bool ok = !job->is_canceled && !_papplSystemIsShutdownNoLock(job->system);
++  if (ok && job->recoverable)
++  {
++    ok = path_for(pending, job->printer, job->job_id, "ipp") &&
++         path_for(output, job->printer, job->job_id, "out") && rename(pending, output) == 0;
++    if (ok)
++    {
++      job->recoverable = false;
++      job->output_record = true;
++      ok = sync_directory(job->printer->recovery_dir);
++    }
++    if (!ok)
++      papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Could not commit USB output marker. No data was sent.");
++  }
++  _papplRWUnlock(job);
++  return (ok);
++}
++
++enum restore_result { RESTORED, INVALID, RETRY };
++
++static enum restore_result restore_job(pappl_printer_t *printer, int id, const char *path, bool output_started)
++{
++  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++  if (fd < 0)
++    return (RETRY);
++  ipp_t *record = ippNew();
++  enum restore_result result = !record ? RETRY : (ippReadFile(fd, record) == IPP_STATE_DATA ? RESTORED : INVALID);
++  close(fd);
++  if (result != RESTORED)
++  {
++    ippDelete(record);
++    return (result);
++  }
++
++  const char *name = ippGetString(ippFindAttribute(record, "recovery-document", IPP_TAG_NAME), 0, NULL);
++  const char *format = ippGetString(ippFindAttribute(record, "recovery-format", IPP_TAG_MIMETYPE), 0, NULL);
++  const char *owner = ippGetString(ippFindAttribute(record, "recovery-owner", IPP_TAG_NAME), 0, NULL);
++  const char *title = ippGetString(ippFindAttribute(record, "job-name", IPP_TAG_NAME), 0, NULL);
++  bool held = ippGetBoolean(ippFindAttribute(record, "recovery-held", IPP_TAG_BOOLEAN), 0);
++  const ipp_uchar_t *date = ippGetDate(ippFindAttribute(record, "recovery-hold-time", IPP_TAG_DATE), 0);
++  time_t until = date ? ippDateToTime(date) : 0;
++  char prefix[32], body[PATH_MAX];
++  snprintf(prefix, sizeof(prefix), "p%05dj%09d-", printer->printer_id, id);
++  struct stat info;
++  bool valid = name && !strchr(name, '/') && !strncmp(name, prefix, strlen(prefix)) &&
++      format && (!strcmp(format, "image/urf") || !strcmp(format, "image/pwg-raster")) &&
++      owner && title && snprintf(body, sizeof(body), "%s/%s", printer->recovery_dir, name) < (int)sizeof(body) &&
++      (output_started || (!lstat(body, &info) && S_ISREG(info.st_mode) && info.st_size > 0));
++  if (!valid)
++  {
++    ippDelete(record);
++    return (INVALID);
++  }
++
++  char *filename = output_started ? NULL : strdup(body);
++  if (!output_started && !filename)
++  {
++    ippDelete(record);
++    return (RETRY);
++  }
++
++  // Recreate the IPP job with its original ID, document and job template.
++  // Leave description attributes to PAPPL and use its current service URI.
++  const char *generated[] = {"job-id", "job-uri", "job-uuid", "job-printer-uri", "job-originating-user-name"};
++  for (size_t i = 0; i < sizeof(generated) / sizeof(generated[0]); ++i)
++    ippDeleteAttribute(record, ippFindAttribute(record, generated[i], IPP_TAG_ZERO));
++  const char *type = !strcmp(format, "image/urf") ? "image/urf" : "image/pwg-raster";
++  pappl_job_t *job = _papplJobCreate(printer, id, owner, type, title, record);
++  if (!job)
++  {
++    free(filename);
++    ippDelete(record);
++    return (RETRY);
++  }
++
++  job->name = ippGetString(ippFindAttribute(job->attrs, "job-name", IPP_TAG_NAME), 0, NULL);
++  if (output_started)
++  {
++    job->state = IPP_JSTATE_ABORTED;
++    job->completed = time(NULL);
++    job->state_reasons |= PAPPL_JREASON_ABORTED_BY_SYSTEM | PAPPL_JREASON_ERRORS_DETECTED;
++    job->message = strdup("Service restarted after USB output began. Check the printed pages before resubmitting.");
++    cupsArrayAdd(printer->completed_jobs, job);
++    papplLogJob(job, PAPPL_LOGLEVEL_WARN, "Did not replay a job that may have reached USB output.");
++  }
++  else
++  {
++    job->filename = filename;
++    job->recoverable = true;
++    job->hold_until = until;
++    job->state = held ? IPP_JSTATE_HELD : IPP_JSTATE_PENDING;
++    cupsArrayAdd(printer->active_jobs, job);
++    papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Recovered a job that had not reached USB output.");
++  }
++  ippDelete(record);
++  return (RESTORED);
++}
++
++bool papplPrinterEnableQueueRecovery(pappl_printer_t *printer)
++{
++  char dir[PATH_MAX], path[PATH_MAX];
++  if (snprintf(dir, sizeof(dir), "%s/queue-%d", printer->system->directory, printer->printer_id) >= (int)sizeof(dir) ||
++      (mkdir(dir, 0700) && errno != EEXIST) ||
++      snprintf(path, sizeof(path), "%s/sequence", dir) >= (int)sizeof(path))
++    return (false);
++
++  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++  if (fd >= 0)
++  {
++    int next = 0;
++    bool ok = read(fd, &next, sizeof(next)) == (ssize_t)sizeof(next) && next > 0;
++    close(fd);
++    if (!ok)
++      return (false);
++    printer->next_job_id = next;
++  }
++  else if (errno != ENOENT)
++    return (false);
++
++  struct stat info;
++  if (lstat(dir, &info) || !S_ISDIR(info.st_mode) || (info.st_mode & 077))
++    return (false);
++
++  DIR *files = opendir(dir);
++  if (!files)
++    return (false);
++  printer->recovery_dir = strdup(dir);
++  if (!printer->recovery_dir)
++  {
++    closedir(files);
++    return (false);
++  }
++
++  struct dirent *entry;
++  while ((entry = readdir(files)) != NULL)
++  {
++    int id, end = 0;
++    if (sscanf(entry->d_name, "%9d.%n", &id, &end) != 1 || end != 10 || id <= 0)
++      continue;
++
++    const char *extension = entry->d_name + end;
++    bool output_started = strcmp(extension, "out") == 0;
++    if ((!output_started && strcmp(extension, "ipp")) || !path_for(path, printer, id, extension))
++      continue;
++
++    // A missing or rolled-back sequence must not recycle a job ID or discard its document.
++    if (id >= printer->next_job_id)
++    {
++      papplLogPrinter(printer, PAPPL_LOGLEVEL_ERROR, "Queue sequence does not cover job %d.", id);
++      closedir(files);
++      return (false);
++    }
++
++    if (output_started && !lstat(path, &info) && time(NULL) - info.st_mtime > 7 * 86400)
++    {
++      unlink(path);
++      continue;
++    }
++
++    enum restore_result result = restore_job(printer, id, path, output_started);
++    if (result == INVALID)
++    {
++      papplLogPrinter(printer, PAPPL_LOGLEVEL_ERROR, "Discarding unreadable queue record for job %d.", id);
++      if (!unlink(path))
++        continue;
++    }
++    if (result != RESTORED)
++    {
++      closedir(files);
++      return (false);
++    }
++  }
++
++  rewinddir(files);
++  while ((entry = readdir(files)) != NULL)
++  {
++    int owner, id, end = 0;
++    if ((!strncmp(entry->d_name, ".job.", 5) || !strncmp(entry->d_name, ".sequence.", 10)) &&
++        snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name) < (int)sizeof(path))
++    {
++      unlink(path);
++      continue;
++    }
++    if (sscanf(entry->d_name, "p%5dj%9d-%n", &owner, &id, &end) != 2 || end != 17 ||
++        owner != printer->printer_id ||
++        snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name) >= (int)sizeof(path))
++      continue;
++    pappl_job_t *job = papplPrinterFindJob(printer, id);
++    if (!job || !job->filename || strcmp(job->filename, path))
++      unlink(path);
++  }
++  closedir(files);
++  return (sync_directory(dir) && sync_directory(printer->system->directory));
++}

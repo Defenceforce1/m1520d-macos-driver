@@ -1,0 +1,254 @@
+import AppKit
+import PDFKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor
+final class PrintWorkflowDelegate: NSObject, NSApplicationDelegate, ObservableObject {
+    @Published var incoming: URL?
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        incoming = urls.first { $0.isFileURL && $0.pathExtension.lowercased() == "pdf" }
+    }
+}
+
+@MainActor
+struct OpenPrintWorkflow: ViewModifier {
+    @ObservedObject var workflow: PrintWorkflowDelegate
+    let model: PrintJobModel
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        content.onReceive(workflow.$incoming) { url in
+            guard let url else { return }
+            model.select(url, keepLocalCopy: true)
+            openWindow(id: "print-job")
+            Task { if workflow.incoming == url { workflow.incoming = nil } }
+        }
+    }
+}
+
+enum JobOverride: Int, CaseIterable {
+    case useSaved = -1, off, on
+
+    var label: String {
+        switch self {
+        case .useSaved: "使用保存的设置"
+        case .off: "关闭"
+        case .on: "开启"
+        }
+    }
+}
+
+struct JobPaper: Hashable {
+    let title: String
+    let size: String
+    let automaticDuplex: Bool
+
+    static let sizes = [
+        JobPaper(title: "A4", size: "A4", automaticDuplex: true),
+        JobPaper(title: "Letter", size: "Letter", automaticDuplex: true),
+        JobPaper(title: "A5", size: "A5", automaticDuplex: false),
+        JobPaper(title: "A6", size: "A6", automaticDuplex: false),
+        JobPaper(title: "JIS B5", size: "B5", automaticDuplex: false),
+        JobPaper(title: "JIS B6", size: "B6", automaticDuplex: false),
+        JobPaper(title: "Executive", size: "Executive", automaticDuplex: false),
+        JobPaper(title: "16K", size: "185x260mm", automaticDuplex: false),
+    ]
+
+    static func forDocument(_ document: PDFDocument) -> JobPaper {
+        guard let bounds = document.page(at: 0)?.bounds(for: .mediaBox) else { return sizes[0] }
+        let dimensions = [bounds.width, bounds.height].sorted().map { $0 * 25.4 / 72 }
+        let known: [(CGFloat, CGFloat)] = [(210, 297), (215.9, 279.4), (148, 210), (105, 148),
+                                           (182, 257), (128, 182), (184.15, 266.7), (185, 260)]
+        if let index = known.firstIndex(where: { abs($0.0 - dimensions[0]) < 0.6 && abs($0.1 - dimensions[1]) < 0.6 }) {
+            return sizes[index]
+        }
+        let width = dimensions[0], height = dimensions[1]
+        if (100...215.9).contains(width) && (127...297).contains(height) {
+            let size = String(format: "%.2fx%.2f", locale: Locale(identifier: "en_US_POSIX"), width, height)
+            return JobPaper(title: size.replacingOccurrences(of: "x", with: " × ") + " mm",
+                            size: "Custom." + size + "mm", automaticDuplex: false)
+        }
+        return sizes[0]
+    }
+}
+
+@MainActor
+final class PrintJobModel: ObservableObject {
+    @Published private(set) var file: URL?
+    @Published private(set) var pageCount = 0
+    @Published var paper = JobPaper.sizes[0]
+    @Published private(set) var documentPaper = JobPaper.sizes[0]
+    @Published var stock = "Stationery"
+    @Published var quality = 4
+    @Published var copies = 1
+    @Published var sides = "one-sided"
+    @Published var toner = JobOverride.useSaved
+    @Published var rotate = JobOverride.useSaved
+    @Published var skipBlank = JobOverride.useSaved
+    @Published var overrideTone = false
+    @Published var tone = ToneSettings()
+    @Published private(set) var busy = false
+    @Published private(set) var message = ""
+    private var workspace: TemporaryWorkspace?
+
+    var papers: [JobPaper] {
+        JobPaper.sizes.contains(documentPaper) ? JobPaper.sizes : [documentPaper] + JobPaper.sizes
+    }
+
+    var canDuplex: Bool {
+        paper.automaticDuplex && (stock == "Stationery" || stock == "StationeryRecycled")
+    }
+
+    func choosePDF() {
+        let picker = NSOpenPanel()
+        picker.allowedContentTypes = [.pdf]
+        if picker.runModal() == .OK, let url = picker.url { select(url) }
+    }
+
+    func select(_ url: URL, keepLocalCopy: Bool = false) {
+        guard !busy else { return }
+        file = nil
+        workspace = nil
+        guard let document = PDFDocument(url: url), !document.isLocked, document.pageCount > 0 else {
+            message = "无法打开此 PDF。请检查文件是否完整、是否需要密码。"
+            return
+        }
+        if keepLocalCopy {
+            do {
+                let temporary = try TemporaryWorkspace(prefix: "M1520D-print")
+                let saved = temporary.directory.appendingPathComponent(url.lastPathComponent)
+                try FileManager.default.copyItem(at: url, to: saved)
+                file = saved
+                workspace = temporary
+            } catch {
+                message = "无法保留打印窗口传来的 PDF。\(error.localizedDescription)"
+                return
+            }
+        } else {
+            file = url
+        }
+        pageCount = document.pageCount
+        documentPaper = JobPaper.forDocument(document)
+        paper = documentPaper
+        stock = "Stationery"
+        quality = 4
+        copies = 1
+        sides = "one-sided"
+        toner = .useSaved
+        rotate = .useSaved
+        skipBlank = .useSaved
+        overrideTone = false
+        tone = ToneSettings()
+        message = ""
+    }
+
+    func submit() async {
+        guard let file, !busy else { return }
+        busy = true
+        defer { busy = false }
+        let values = [toner.rawValue, rotate.rawValue, skipBlank.rawValue, overrideTone ? 1 : 0,
+                      tone.darkness, tone.low, tone.middle, tone.high]
+        let suffix = " [M1520D/1:" + values.map(String.init).joined(separator: ",") + "]"
+        let safeName = file.deletingPathExtension().lastPathComponent
+            .components(separatedBy: .controlCharacters).joined(separator: " ")
+        var title = ""
+        for character in safeName {
+            if title.utf8.count + String(character).utf8.count > 180 { break }
+            title.append(character)
+        }
+        do {
+            let queue = "Lenovo_M1520D_Native"
+            let route = try await runSettingsCommand(URL(fileURLWithPath: "/usr/bin/lpstat"), arguments: ["-v", queue])
+            guard route.hasSuffix("ipp://127.0.0.1:18631/ipp/print") else {
+                message = "找不到本机 M1520D 打印队列。请检查驱动安装。"
+                return
+            }
+            let reply = try await runSettingsCommand(URL(fileURLWithPath: "/usr/bin/lp"), arguments: [
+                "-d", queue, "-t", title + suffix, "-n", String(copies),
+                "-o", "media=\(paper.size)", "-o", "MediaType=\(stock)", "-o", "print-quality=\(quality)",
+                "-o", "sides=\(canDuplex ? sides : "one-sided")", file.path,
+            ])
+            message = "已提交到打印队列。\(reply)"
+            self.file = nil
+            workspace = nil
+        } catch {
+            message = "无法提交打印。\(error.localizedDescription)"
+        }
+    }
+}
+
+@MainActor
+struct PrintJobView: View {
+    @ObservedObject var model: PrintJobModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section("文稿") {
+                    LabeledContent(model.file?.lastPathComponent ?? "尚未选择 PDF") {
+                        Button("选择 PDF…") { model.choosePDF() }
+                    }
+                    if model.file != nil { Text("\(model.pageCount) 页").foregroundStyle(.secondary) }
+                }
+                Section("介质与质量") {
+                    Picker("纸张大小", selection: $model.paper) {
+                        ForEach(model.papers, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    Picker("纸张类型", selection: $model.stock) {
+                        Text("普通纸").tag("Stationery")
+                        Text("再生纸").tag("StationeryRecycled")
+                        Text("厚纸").tag("StationeryHeavyweight")
+                        Text("标签纸").tag("Labels")
+                    }
+                    Picker("打印质量", selection: $model.quality) {
+                        Text("草稿").tag(3)
+                        Text("普通").tag(4)
+                        Text("高").tag(5)
+                    }
+                    Stepper("份数 \(model.copies)", value: $model.copies, in: 1...99)
+                    Picker("双面", selection: $model.sides) {
+                        Text("单面").tag("one-sided")
+                        Text("沿长边翻转").tag("two-sided-long-edge")
+                        Text("沿短边翻转").tag("two-sided-short-edge")
+                    }
+                    .disabled(!model.canDuplex)
+                }
+                Section("M1520D 选项") {
+                    overridePicker("省粉", selection: $model.toner)
+                    overridePicker("旋转图像 180°", selection: $model.rotate)
+                    overridePicker("单面跳过空白页", selection: $model.skipBlank)
+                    Toggle("调整本次色调", isOn: $model.overrideTone)
+                    if model.overrideTone {
+                        Stepper("亮度 \(-model.tone.darkness)", value: Binding(
+                            get: { -model.tone.darkness }, set: { model.tone.darkness = -$0 }), in: -100...100, step: 5)
+                        Stepper("浅灰浓度 \(model.tone.low)", value: $model.tone.low, in: -3...3)
+                        Stepper("中间调浓度 \(model.tone.middle)", value: $model.tone.middle, in: -3...3)
+                        Stepper("深灰浓度 \(model.tone.high)", value: $model.tone.high, in: -3...3)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .disabled(model.busy)
+            Divider()
+            HStack {
+                if model.busy { ProgressView().controlSize(.small) }
+                Text(model.message).font(.subheadline)
+                Spacer()
+                Button("打印") { Task { await model.submit() } }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.file == nil || model.busy)
+            }
+            .padding(16)
+        }
+        .frame(minWidth: 450, minHeight: 480)
+        .onChange(of: model.canDuplex) { if !model.canDuplex { model.sides = "one-sided" } }
+    }
+
+    private func overridePicker(_ label: String, selection: Binding<JobOverride>) -> some View {
+        Picker(label, selection: selection) {
+            ForEach(JobOverride.allCases, id: \.self) { Text($0.label).tag($0) }
+        }
+    }
+}

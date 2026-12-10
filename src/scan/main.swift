@@ -88,8 +88,10 @@ private extension ScanRegion {
         guard let x = number("XOffset", fallback: 0, maximum: platenWidth - 1),
               let y = number("YOffset", fallback: 0, maximum: platenHeight - 1),
               let w = number("Width", fallback: platenWidth - x, maximum: platenWidth + 4),
-              let h = number("Height", fallback: platenHeight - y, maximum: platenHeight + 4) else { return nil }
-        self.init(dpi: dpi, mode: mode, format: format, x: x, y: y, width: w, height: h, outputDPIY: outputDPIY)
+              let h = number("Height", fallback: platenHeight - y, maximum: platenHeight + 4),
+              let threshold = number("Threshold", fallback: 128, maximum: 255) else { return nil }
+        self.init(dpi: dpi, mode: mode, format: format, x: x, y: y, width: w, height: h,
+                  outputDPIY: outputDPIY, threshold: UInt8(threshold))
     }
 }
 

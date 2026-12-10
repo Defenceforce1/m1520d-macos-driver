@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct SettingsApp: App {
+    @NSApplicationDelegateAdaptor(PrintWorkflowDelegate.self) private var workflow
+    @StateObject private var jobModel = PrintJobModel()
     @StateObject private var scanModel = MultiPageScanModel(
         binary: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/m1520d-capture")
     )
@@ -10,12 +12,19 @@ struct SettingsApp: App {
         Window("M1520D 打印设置", id: "print-settings") {
             if let script = Bundle.main.url(forResource: "setup", withExtension: "sh") {
                 PrintSettingsView(store: SettingsStore(script: script))
+                    .modifier(OpenPrintWorkflow(workflow: workflow, model: jobModel))
             } else {
                 ContentUnavailableView("无法打开打印设置", systemImage: "exclamationmark.triangle",
                                        description: Text("请从驱动安装包重新解压此应用。"))
             }
         }
         .defaultSize(width: 570, height: 790)
+
+        Window("M1520D 本次打印", id: "print-job") {
+            PrintJobView(model: jobModel)
+        }
+        .defaultSize(width: 520, height: 640)
+        .defaultLaunchBehavior(.suppressed)
 
         Window("M1520D 多页扫描", id: "multipage-scan") {
             MultiPageScanView(model: scanModel)
@@ -158,6 +167,11 @@ struct PrintSettingsView: View {
         }
         .frame(minWidth: 475, minHeight: 450)
         .toolbar {
+            Button {
+                openWindow(id: "print-job")
+            } label: {
+                Label("本次打印", systemImage: "printer")
+            }
             Button {
                 openWindow(id: "multipage-scan")
             } label: {

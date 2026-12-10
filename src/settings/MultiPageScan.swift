@@ -8,6 +8,7 @@ struct ScanPage: Identifiable {
     let thumbnail: CGImage
     let dpi: Int
     let mode: ScanMode
+    var crop: CGRect?
 
     init(region: ScanRegion, binary: URL, directory: URL) throws {
         let data = try capture(region: region, binary: binary)
@@ -59,31 +60,42 @@ enum ScanPDF {
     }
 
     private static func render(_ pages: [ScanPage], to url: URL) throws {
-        // Each page covers the A4 platen, regardless of the resolution selected.
         var paper = CGRect(x: 0, y: 0, width: 210 * 72 / 25.4, height: 297 * 72 / 25.4)
         guard let pdf = CGContext(url as CFURL, mediaBox: &paper, nil) else { throw ScanDocumentError.pdf }
         defer { pdf.closePDF() }
         for page in pages {
             try autoreleasepool {
                 guard let source = CGImageSourceCreateWithURL(page.imageURL as CFURL, nil),
-                      let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                      let original = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
                     throw ScanDocumentError.image
                 }
-                pdf.beginPDFPage(nil)
-                pdf.draw(image, in: paper)
+                var image = original
+                var box = paper
+                if let crop = page.crop {
+                    let width = CGFloat(original.width), height = CGFloat(original.height)
+                    let pixels = CGRect(x: crop.minX * width, y: crop.minY * height,
+                                        width: crop.width * width, height: crop.height * height).integral
+                    guard let cropped = original.cropping(to: pixels) else { throw ScanDocumentError.image }
+                    image = cropped
+                    box.size = CGSize(width: paper.width * CGFloat(image.width) / width,
+                                      height: paper.height * CGFloat(image.height) / height)
+                }
+                let mediaBox = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
+                pdf.beginPDFPage([kCGPDFContextMediaBox as String: mediaBox] as CFDictionary)
+                pdf.draw(image, in: box)
                 pdf.endPDFPage()
             }
         }
     }
 }
 
-private final class ScanWorkspace {
+final class TemporaryWorkspace {
     let directory: URL
     private let terminationObserver: NSObjectProtocol
 
-    init() throws {
+    init(prefix: String = "M1520D") throws {
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("M1520D-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         self.directory = directory
@@ -104,14 +116,17 @@ private final class ScanWorkspace {
 final class MultiPageScanModel: ObservableObject {
     @Published var dpi = 300
     @Published var mode = ScanMode.grayscale
+    @Published var threshold = 128
     @Published var selection: UUID?
+    @Published var cropping = false
+    @Published var cropDraft: CGRect?
     @Published private(set) var pages: [ScanPage] = []
     @Published private(set) var busy = false
     @Published private(set) var feedback = ""
     @Published private(set) var hasError = false
 
     private let binary: URL
-    private var workspace: ScanWorkspace?
+    private var workspace: TemporaryWorkspace?
 
     init(binary: URL) {
         self.binary = binary
@@ -121,13 +136,14 @@ final class MultiPageScanModel: ObservableObject {
 
     func scan() async {
         let format: ScanImageFormat = mode == .blackAndWhite ? .png : .jpeg
-        guard !busy, let region = ScanRegion(dpi: dpi, mode: mode, format: format) else { return }
+        guard !busy, let region = ScanRegion(dpi: dpi, mode: mode, format: format,
+                                            threshold: UInt8(clamping: threshold)) else { return }
         busy = true
         hasError = false
         feedback = "正在扫描第 \(pages.count + 1) 页…"
         defer { busy = false }
         do {
-            let workspace = try self.workspace ?? ScanWorkspace()
+            let workspace = try self.workspace ?? TemporaryWorkspace()
             self.workspace = workspace
             let binary = binary
             let directory = workspace.directory
@@ -144,6 +160,22 @@ final class MultiPageScanModel: ObservableObject {
                 fail("扫描失败。\(error.localizedDescription)")
             }
         }
+    }
+
+    func finishCrop() {
+        guard !busy, let index = selectedIndex, let draft = cropDraft else { return }
+        if draft.width >= 0.01 && draft.height >= 0.01 {
+            pages[index].crop = draft
+            cropping = false
+        }
+        cropDraft = nil
+    }
+
+    func clearCrop() {
+        guard !busy, let index = selectedIndex else { return }
+        pages[index].crop = nil
+        cropDraft = nil
+        cropping = false
     }
 
     func canMove(by offset: Int) -> Bool {

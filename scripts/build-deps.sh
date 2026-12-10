@@ -48,7 +48,7 @@ if [ ! -d "$DEPS/pappl" ]; then
         https://github.com/michaelrsweet/pappl.git "$DEPS/pappl"
 fi
 [ "$(git -C "$DEPS/pappl" rev-parse HEAD)" = '33e5c2fd340d4b65631e60df235ae744551df8d5' ]
-for patch in pappl-listener.patch pappl-bonjour.patch pappl-raster.patch pappl-tone.patch pappl-spool-raster.patch pappl-custom-media.patch; do
+for patch in pappl-listener.patch pappl-bonjour.patch pappl-raster.patch pappl-tone.patch pappl-spool-raster.patch pappl-custom-media.patch pappl-queue-recovery.patch; do
     if ! git -C "$DEPS/pappl" apply --reverse --check "$ROOT/scripts/$patch" 2>/dev/null; then
         git -C "$DEPS/pappl" apply "$ROOT/scripts/$patch"
     fi

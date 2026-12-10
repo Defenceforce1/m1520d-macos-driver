@@ -68,7 +68,7 @@ build/m1520d-scan-service: src/scan/HTTPServer.swift src/scan/ScanRaster.swift s
 
 SETTINGS_APP = build/M1520D-Settings.app
 SETTINGS_SOURCES = src/settings/PrintSettings.swift src/settings/SettingsApp.swift \
-                   src/settings/DeviceInfoView.swift src/settings/MultiPageScan.swift \
+                   src/settings/DeviceInfoView.swift src/settings/PrintJobView.swift src/settings/MultiPageScan.swift \
                    src/settings/MultiPageScanView.swift src/scan/ScanRaster.swift
 SETTINGS_TONE = build/settings-tone.o
 

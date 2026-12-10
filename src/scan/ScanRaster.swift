@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-let resolutions = [150, 300, 600, 1200]
+let resolutions = [75, 100, 150, 200, 300, 600, 1200]
 
 func verticalScanDPI(_ dpi: Int) -> Int { min(dpi, 600) }
 
@@ -38,6 +38,7 @@ struct ScanRegion {
     let format: ScanImageFormat
     let imageRect: CGRect
     let outputDPIY: Int
+    let threshold: UInt8
     var imageWidth: Int { platenWidth * dpi / 300 }
     var verticalDPI: Int { verticalScanDPI(dpi) }
     var imageHeight: Int { platenHeight * verticalDPI / 300 }
@@ -45,7 +46,7 @@ struct ScanRegion {
 
     init?(dpi: Int, mode: ScanMode, format: ScanImageFormat,
           x: Int = 0, y: Int = 0, width: Int = platenWidth, height: Int = platenHeight,
-          outputDPIY: Int? = nil) {
+          outputDPIY: Int? = nil, threshold: UInt8 = 128) {
         let outputDPIY = outputDPIY ?? verticalScanDPI(dpi)
         guard resolutions.contains(dpi), x >= 0, x < platenWidth, y >= 0, y < platenHeight,
               outputDPIY == verticalScanDPI(dpi) || outputDPIY == dpi,
@@ -59,6 +60,7 @@ struct ScanRegion {
         self.mode = mode
         self.format = format
         self.outputDPIY = outputDPIY
+        self.threshold = threshold
         imageRect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
     }
 }
@@ -75,7 +77,7 @@ private func blackAndWhiteImage(pixels: Data, region: ScanRegion, headerBytes: I
             let mono = destination.bindMemory(to: UInt8.self)
             for y in 0..<height {
                 let row = offset + y / region.rowRepeat * region.imageWidth
-                for x in 0..<width where gray[row + x] >= 128 {
+                for x in 0..<width where gray[row + x] >= region.threshold {
                     mono[y * stride + x / 8] |= 0x80 >> (x % 8)
                 }
             }

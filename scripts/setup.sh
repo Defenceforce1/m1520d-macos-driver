@@ -18,6 +18,35 @@ SCAN_SERVICE="gui/$UID_NUMBER/$SCAN_LABEL"
 SCAN_PLIST="$HOME/Library/LaunchAgents/$SCAN_LABEL.plist"
 SCAN_DATA="$DATA/scanner"
 SCAN_LOG="$DATA/scanner.log"
+PDF_WORKFLOW="$HOME/Library/PDF Services/M1520D 本次打印.app"
+
+owns_pdf_workflow() {
+    [ ! -L "$PDF_WORKFLOW" ] &&
+        [ "$(plutil -extract CFBundleIdentifier raw "$PDF_WORKFLOW/Contents/Info.plist" 2>/dev/null)" = io.github.m1520d.settings ]
+}
+
+install_pdf_workflow() (
+    app="$ROOT/M1520D-Settings.app"
+    if [ ! -d "$app" ]; then app="$ROOT/build/M1520D-Settings.app"; fi
+    if [ ! -d "$app" ]; then
+        echo 'Missing M1520D-Settings.app. Run make settings or use the compiled release.' >&2
+        exit 1
+    fi
+    if { [ -e "$PDF_WORKFLOW" ] || [ -L "$PDF_WORKFLOW" ]; } && ! owns_pdf_workflow; then
+        echo "An unrelated PDF workflow already uses $PDF_WORKFLOW." >&2
+        exit 1
+    fi
+    mkdir -p "$HOME/Library/PDF Services"
+    staging=$(mktemp -d "$HOME/Library/PDF Services/.m1520d.XXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    trap 'exit 1' HUP INT TERM
+    /usr/bin/ditto "$app" "$staging/next.app"
+    if owns_pdf_workflow; then mv "$PDF_WORKFLOW" "$staging/previous.app"; fi
+    if ! mv "$staging/next.app" "$PDF_WORKFLOW"; then
+        if [ -d "$staging/previous.app" ]; then mv "$staging/previous.app" "$PDF_WORKFLOW"; fi
+        exit 1
+    fi
+)
 
 scanner_ready() {
     /usr/bin/curl --noproxy '*' -fsS --max-time 1 \
@@ -184,12 +213,18 @@ install)
     if [ "$mode" = airprint ]; then
         echo 'AirPrint sharing enabled. Look for Lenovo M1520D (AirPrint) on the same local network.'
     fi
+    if [ -d "$ROOT/M1520D-Settings.app" ] || [ -d "$ROOT/build/M1520D-Settings.app" ]; then
+        install_pdf_workflow
+    fi
     if [ -x "$ROOT/build/m1520d-scan-service" ] && [ -x "$ROOT/build/m1520d-capture" ]; then
         install_scanner
     fi
     ;;
 scan-install)
     install_scanner
+    ;;
+pdf-workflow-install)
+    install_pdf_workflow
     ;;
 scan-status)
     if launchctl print "$SCAN_SERVICE" >/dev/null 2>&1 && scanner_ready; then
@@ -212,6 +247,7 @@ uninstall)
     fi
     rm -f "$PLIST" "$DATA/m1520d-printer" "$DATA/m1520d-printer.new"
     uninstall_scanner
+    if owns_pdf_workflow; then rm -rf "$PDF_WORKFLOW"; fi
     echo 'Removed the native printer and scanner services and the print queue.'
     ;;
 status)
@@ -288,5 +324,5 @@ toner)
     save_print_settings "$TONER_SAVE" "$2"
     echo 'Toner saving mode saved for new print jobs.'
     ;;
-*) echo "Usage: $0 [install [--airprint]|status|scan-install|scan-status|scan-uninstall|tone|pages|toner|uninstall]" >&2; exit 2 ;;
+*) echo "Usage: $0 [install [--airprint]|status|scan-install|scan-status|scan-uninstall|pdf-workflow-install|tone|pages|toner|uninstall]" >&2; exit 2 ;;
 esac

@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 
 #define DEFAULT_PORT 18631
@@ -150,6 +152,32 @@ static m1520d_toner_mode_t read_toner_mode(pappl_job_t *job, bool draft)
     return draft ? M1520D_TONER_DRAFT : M1520D_TONER_OFF;
 }
 
+// The macOS driverless backend forwards the document title, but drops custom
+// IPP template attributes. Use a strictly bounded suffix for the PDF workflow.
+static void apply_workflow_settings(pappl_job_t *job, struct raster_job *state,
+    m1520d_tone_settings_t *tone)
+{
+    const char *name = papplJobGetName(job);
+    const char *suffix = name ? strrchr(name, '[') : NULL;
+    int toner, rotate, blank, color, darkness, low, middle, high, end = 0;
+    if (!suffix || sscanf(suffix, "[M1520D/1:%2d,%2d,%2d,%1d,%4d,%2d,%2d,%2d]%n",
+        &toner, &rotate, &blank, &color, &darkness, &low, &middle, &high, &end) != 8 ||
+        end == 0 || suffix[end] != '\0' ||
+        toner < -1 || toner > 1 || rotate < -1 || rotate > 1 || blank < -1 || blank > 1 ||
+        color < 0 || color > 1 || darkness < -100 || darkness > 100 ||
+        low < -3 || low > 3 || middle < -3 || middle > 3 || high < -3 || high > 3)
+        return;
+
+    if (toner >= 0)
+        state->toner_mode = toner ? M1520D_TONER_ON : M1520D_TONER_OFF;
+    if (rotate >= 0)
+        state->rotate_pages = rotate != 0;
+    if (blank >= 0)
+        state->skip_blank = blank && !state->duplex;
+    if (color)
+        *tone = (m1520d_tone_settings_t){.darkness = darkness, .density = {low, middle, high}};
+}
+
 static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_t *device)
 {
     (void)device;
@@ -201,6 +229,7 @@ static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
             tone_settings.density[i] = total < -3 ? -3 : total > 3 ? 3 : total;
         }
     }
+    apply_workflow_settings(job, state, &tone_settings);
     int darkness = tone_settings.darkness + options->print_darkness + 2 * (options->darkness_configured - 50);
     m1520d_build_tone_curve(state->tone, darkness, tone_settings.density);
     papplJobSetData(job, state);
@@ -349,6 +378,8 @@ static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
             if (!state->started) {
                 unsigned copies = options->copies > 0 && options->copies <= 99 ? (unsigned)options->copies : 1;
                 ok = m1520d_usb_wait_for_ready(job, device);
+                if (ok)
+                    ok = papplJobStartOutput(job);
                 if (ok) {
                     state->started = true;
                     ok = lhpl_start_job(write_device, device, copies, state->duplex, state->x_dpi);
@@ -514,6 +545,14 @@ int main(int argc, char **argv)
         perror("spool directory");
         return EXIT_FAILURE;
     }
+    char lock_path[PATH_MAX];
+    int lock_length = snprintf(lock_path, sizeof(lock_path), "%s/.service-lock", spool_directory);
+    int lock = lock_length > 0 && (size_t)lock_length < sizeof(lock_path) ?
+        open(lock_path, O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_RDWR, 0600) : -1;
+    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) != 0) {
+        fputs("Unable to lock the M1520D print queue. Check for another running service.\n", stderr);
+        return EXIT_FAILURE;
+    }
     pappl_system_t *system = papplSystemCreate(PAPPL_SOPTIONS_NO_TLS, MODEL, (int)port,
         airprint ? "_universal,_print" : NULL, argv[2], "-", PAPPL_LOGLEVEL_INFO, NULL, false);
     if (system == NULL)
@@ -534,12 +573,15 @@ int main(int argc, char **argv)
     }
     papplPrinterSetDNSSDName(printer, airprint ? AIRPRINT_NAME : NULL);
     papplPrinterSetMaxActiveJobs(printer, 8);
+    if (!papplPrinterEnableQueueRecovery(printer)) {
+        fputs("Unable to read or create the M1520D recovery queue.\n", stderr);
+        papplSystemDelete(system);
+        return EXIT_FAILURE;
+    }
     papplSystemSetDNSSDName(system, NULL);
     papplSystemSetDefaultPrinterID(system, 1);
     papplSystemRun(system);
-    printer = papplSystemFindPrinter(system, NULL, 1, NULL);
-    if (printer != NULL)
-        papplPrinterDelete(printer);
     papplSystemDelete(system);
+    close(lock);
     return EXIT_SUCCESS;
 }
