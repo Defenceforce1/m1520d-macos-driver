@@ -1,6 +1,6 @@
 # Lenovo M1520D macOS 原生打印与扫描驱动
 
-适用于通过 USB 连接的联想领像 **M1520D**（USB ID `17ef:56d0`），在 Apple 芯片 Mac 上以 ARM64 运行。macOS 把任务发送到本机 IPP 服务，驱动将栅格页面转换成 LHPL 后直接发给 USB 打印机。服务只监听 `127.0.0.1:18631`。
+适用于通过 USB 连接的联想领像 **M1520D**（USB ID `17ef:56d0`），在 Apple 芯片 Mac 上以 ARM64 运行。macOS 把任务发送到 IPP 服务，驱动将栅格页面转换成 LHPL 后直接发给 USB 打印机。打印服务默认只监听 `127.0.0.1:18631`，可另外启用局域网 AirPrint。
 
 ## 兼容性与功能
 
@@ -12,8 +12,10 @@
 | A4 自动双面、短边翻转 | 实机验证，沿短边上下翻时背面正向 |
 | A4、Letter、A5、A6、JIS B5、JIS B6、Executive | 已实现纸型参数。A4 已实机验证，其余通过离线报文检查 |
 | 多份、草稿省粉 | 已实现。草稿使用此驱动自己的省粉处理。尚未完成实机验收 |
+| USB 打印状态 | 读取在线、缺纸和一般设备错误。已读取实机就绪状态，缺纸提示通过模拟验证 |
+| AirPrint 局域网打印 | iPhone 实机发现并打印一页。Apple Raster 双面报文已用模拟 USB 验证 |
 | 「图像捕捉」平板扫描、A4、灰度或彩色、150／300／600 dpi | 灰度 150、300 dpi 和彩色 600 dpi 已实机验证。六种组合均通过模拟 USB 测试 |
-| 耗材余量、1200 × 600 dpi 打印、原厂纸张类型及图像微调选项 | 尚未实现 |
+| 碳粉和硒鼓余量、卡纸和开盖的分别识别、1200 × 600 dpi 打印、原厂纸张类型及图像微调选项 | 尚未实现 |
 | macOS 28 | 目标系统。待正式版本可用后验证 |
 
 自动双面适用于 A4 和 Letter。基础安装要求 macOS 27.2 或更新版本。此项目是社区驱动，适用机型为 M1520D。
@@ -46,13 +48,26 @@
 
 如果 macOS 拦截下载的预编译程序，可以从源码在本机编译。安装脚本在当前用户的 `Library/Application Support/Lenovo M1520D Native` 目录保存服务日志。
 
+## AirPrint 局域网打印
+
+将 M1520D 通过 USB 接到 Mac，在项目目录运行以下命令开启 AirPrint。已安装本机打印时，
+此命令会更新同一个打印队列和登录服务。
+
+```sh
+./scripts/setup.sh install --airprint
+```
+
+在同一局域网的 iPhone、iPad 或另一台 Mac 上，从打印面板选择 **Lenovo M1520D (AirPrint)**。
+保持连接打印机的 Mac 登录且未睡眠。局域网客户端可直接提交打印，适合在受信任的局域网中开启。
+运行 `./scripts/setup.sh install` 可切回仅本机打印。扫描继续通过 Mac 自带的「图像捕捉」使用。
+
 ## 构建和验证
 
 在 Apple 芯片 Mac 上安装 Xcode 命令行工具后，在项目目录运行：
 
 ```sh
 make deps
-make
+make all scan
 make test
 ./build/m1520d-printer probe
 ```
@@ -75,4 +90,4 @@ ipptool -t ipp://127.0.0.1:28631/ipp/print /usr/share/cups/ipptool/get-printer-a
 
 LHPL 封装格式参考 [Ricoh Universal DDST/GDI Driver Suite](https://github.com/ankitsingh99/ricoh-universal-ddst-driver/tree/13cd1e71a0920853c609e25a692bed8fbc010e37)，保留上游 MIT 许可证。JBIG-KIT 源码及其版权和许可证在 `vendor/jbig/`。本项目新增代码采用 GPL-3.0-or-later。驱动实现由 [PAPPL](https://github.com/michaelrsweet/pappl)、[libusb](https://github.com/libusb/libusb) 和 [OpenSSL](https://github.com/openssl/openssl) 提供依赖，许可证在 `licenses/`。
 
-预编译程序的对应源码包含本项目的源文件、构建脚本及 `scripts/pappl-listener.patch`。`make deps` 会取回 [PAPPL 1.4.13](https://github.com/michaelrsweet/pappl/tree/33e5c2fd340d4b65631e60df235ae744551df8d5)、[libusb 1.0.30](https://github.com/libusb/libusb/releases/tag/v1.0.30) 和 [OpenSSL 3.5.10](https://github.com/openssl/openssl/releases/tag/openssl-3.5.10) 的源码，并验证版本或 SHA-256。
+预编译程序的对应源码包含本项目的源文件、构建脚本及 `scripts/` 下的 PAPPL 补丁。`make deps` 会取回 [PAPPL 1.4.13](https://github.com/michaelrsweet/pappl/tree/33e5c2fd340d4b65631e60df235ae744551df8d5)、[libusb 1.0.30](https://github.com/libusb/libusb/releases/tag/v1.0.30) 和 [OpenSSL 3.5.10](https://github.com/openssl/openssl/releases/tag/openssl-3.5.10) 的源码，并验证版本或 SHA-256。

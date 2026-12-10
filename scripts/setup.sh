@@ -24,6 +24,16 @@ owns_queue() {
 
 case "${1:-install}" in
 install)
+    mode=serve
+    case "${2:-}" in
+        '') ;;
+        --airprint) mode=airprint ;;
+        *) echo "Usage: $0 install [--airprint]" >&2; exit 2 ;;
+    esac
+    if [ "$#" -gt 2 ]; then
+        echo "Usage: $0 install [--airprint]" >&2
+        exit 2
+    fi
     if [ "$(uname -m)" != arm64 ] || [ "$UID_NUMBER" -eq 0 ]; then
         echo 'Run this from a regular Apple silicon macOS login, without sudo.' >&2
         exit 1
@@ -55,7 +65,7 @@ install)
     plutil -insert Label -string "$LABEL" "$tmp_plist"
     plutil -insert ProgramArguments -array "$tmp_plist"
     plutil -insert ProgramArguments.0 -string "$DATA/m1520d-printer" "$tmp_plist"
-    plutil -insert ProgramArguments.1 -string serve "$tmp_plist"
+    plutil -insert ProgramArguments.1 -string "$mode" "$tmp_plist"
     plutil -insert ProgramArguments.2 -string "$DATA/spool" "$tmp_plist"
     plutil -insert ProgramArguments.3 -string "$PORT" "$tmp_plist"
     plutil -insert RunAtLoad -bool YES "$tmp_plist"
@@ -82,6 +92,9 @@ install)
         exit 1
     fi
     /usr/bin/lpstat -v "$QUEUE"
+    if [ "$mode" = airprint ]; then
+        echo 'AirPrint sharing enabled. Look for Lenovo M1520D (AirPrint) on the same local network.'
+    fi
     ;;
 uninstall)
     if owns_queue; then
@@ -97,5 +110,5 @@ status)
     /usr/bin/lpstat -v "$QUEUE"
     ipptool -q -T 2 "$URI" /usr/share/cups/ipptool/get-printer-attributes.test
     ;;
-*) echo "Usage: $0 [install|status|uninstall]" >&2; exit 2 ;;
+*) echo "Usage: $0 [install [--airprint]|status|uninstall]" >&2; exit 2 ;;
 esac

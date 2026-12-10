@@ -9,7 +9,7 @@
 
 void m1520d_register_usb(void);
 bool m1520d_probe_usb(void);
-bool m1520d_usb_present(void);
+pappl_preason_t m1520d_usb_reasons(void);
 bool m1520d_usb_failed(pappl_device_t *device);
 
 #endif

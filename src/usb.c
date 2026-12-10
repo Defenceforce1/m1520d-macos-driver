@@ -10,6 +10,8 @@
 #define PRODUCT_ID 0x56d0
 #define PRINT_INTERFACE 1
 #define USB_TIMEOUT_MS 15000
+#define USB_PORT_NO_ERROR 0x08
+#define USB_PORT_PAPER_EMPTY 0x20
 
 struct connection {
     libusb_context *context;
@@ -69,11 +71,8 @@ static int connect_printer(struct connection *usb)
     return libusb_claim_interface(usb->handle, PRINT_INTERFACE);
 }
 
-bool m1520d_usb_present(void)
+static bool usb_present(libusb_context *context)
 {
-    libusb_context *context = NULL;
-    if (libusb_init_context(&context, NULL, 0) != LIBUSB_SUCCESS)
-        return false;
     libusb_device **devices = NULL;
     ssize_t count = libusb_get_device_list(context, &devices);
     bool present = false;
@@ -84,7 +83,6 @@ bool m1520d_usb_present(void)
     }
     if (devices != NULL)
         libusb_free_device_list(devices, 1);
-    libusb_exit(context);
     return present;
 }
 
@@ -156,15 +154,41 @@ bool m1520d_usb_failed(pappl_device_t *device)
     return usb == NULL || usb->write_failed;
 }
 
-static pappl_preason_t usb_status(pappl_device_t *device)
+static pappl_preason_t port_status(libusb_device_handle *handle)
 {
-    struct connection *usb = papplDeviceGetData(device);
     unsigned char status = 0;
-    int count = libusb_control_transfer(usb->handle, 0xa1, 1, 0, PRINT_INTERFACE,
+    int count = libusb_control_transfer(handle, 0xa1, 1, 0, PRINT_INTERFACE,
         &status, 1, 1000);
     if (count != 1)
         return count == LIBUSB_ERROR_NO_DEVICE ? PAPPL_PREASON_OFFLINE : PAPPL_PREASON_NONE;
-    return status & 0x20 ? PAPPL_PREASON_MEDIA_EMPTY : PAPPL_PREASON_NONE;
+    pappl_preason_t reasons = PAPPL_PREASON_NONE;
+    if (status & USB_PORT_PAPER_EMPTY)
+        reasons |= PAPPL_PREASON_MEDIA_EMPTY;
+    if (!(status & USB_PORT_NO_ERROR))
+        reasons |= PAPPL_PREASON_OTHER;
+    return reasons;
+}
+
+pappl_preason_t m1520d_usb_reasons(void)
+{
+    struct connection usb = {0};
+    if (libusb_init_context(&usb.context, NULL, 0) != LIBUSB_SUCCESS)
+        return PAPPL_PREASON_OFFLINE;
+    // GET_PORT_STATUS uses endpoint zero without taking the print interface.
+    usb.handle = libusb_open_device_with_vid_pid(usb.context, VENDOR_ID, PRODUCT_ID);
+    pappl_preason_t reasons;
+    if (usb.handle != NULL)
+        reasons = port_status(usb.handle);
+    else
+        reasons = usb_present(usb.context) ? PAPPL_PREASON_NONE : PAPPL_PREASON_OFFLINE;
+    close_connection(&usb);
+    return reasons;
+}
+
+static pappl_preason_t usb_status(pappl_device_t *device)
+{
+    struct connection *usb = papplDeviceGetData(device);
+    return port_status(usb->handle);
 }
 
 static char *usb_id(pappl_device_t *device, char *buffer, size_t length)

@@ -48,9 +48,11 @@ if [ ! -d "$DEPS/pappl" ]; then
         https://github.com/michaelrsweet/pappl.git "$DEPS/pappl"
 fi
 [ "$(git -C "$DEPS/pappl" rev-parse HEAD)" = '33e5c2fd340d4b65631e60df235ae744551df8d5' ]
-if ! git -C "$DEPS/pappl" apply --reverse --check "$ROOT/scripts/pappl-listener.patch" 2>/dev/null; then
-    git -C "$DEPS/pappl" apply "$ROOT/scripts/pappl-listener.patch"
-fi
+for patch in pappl-listener.patch pappl-bonjour.patch; do
+    if ! git -C "$DEPS/pappl" apply --reverse --check "$ROOT/scripts/$patch" 2>/dev/null; then
+        git -C "$DEPS/pappl" apply "$ROOT/scripts/$patch"
+    fi
+done
 (cd "$DEPS/pappl"
  if [ ! -f Makedefs ]; then
      PKGCONFIG="$ROOT/scripts/pkg-config-openssl" ./configure --disable-libusb \

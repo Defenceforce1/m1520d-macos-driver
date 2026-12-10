@@ -13,6 +13,7 @@
 #define MARGIN_100TH_MM 420
 #define MODEL "Lenovo M1520D"
 #define DRIVER "lenovo-m1520d"
+#define AIRPRINT_NAME MODEL " (AirPrint)"
 
 struct raster_job {
     const struct m1520d_media *media;
@@ -166,10 +167,10 @@ static bool end_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_
 
 static bool printer_status(pappl_printer_t *printer)
 {
-    bool present = m1520d_usb_present();
-    papplPrinterSetReasons(printer, present ? PAPPL_PREASON_NONE : PAPPL_PREASON_OFFLINE,
-        present ? PAPPL_PREASON_OFFLINE : PAPPL_PREASON_NONE);
-    return present;
+    const pappl_preason_t usb_reasons = PAPPL_PREASON_OFFLINE | PAPPL_PREASON_MEDIA_EMPTY | PAPPL_PREASON_OTHER;
+    pappl_preason_t reasons = m1520d_usb_reasons();
+    papplPrinterSetReasons(printer, reasons, usb_reasons);
+    return !(reasons & PAPPL_PREASON_OFFLINE);
 }
 
 static bool driver_callback(pappl_system_t *system, const char *name, const char *uri,
@@ -225,8 +226,9 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "probe") == 0)
         return m1520d_probe_usb() ? EXIT_SUCCESS : EXIT_FAILURE;
-    if ((argc != 3 && argc != 4) || strcmp(argv[1], "serve") != 0) {
-        fprintf(stderr, "Usage: %s probe | serve SPOOL_DIRECTORY [PORT]\n", argv[0]);
+    bool airprint = argc > 1 && strcmp(argv[1], "airprint") == 0;
+    if ((argc != 3 && argc != 4) || (!airprint && strcmp(argv[1], "serve") != 0)) {
+        fprintf(stderr, "Usage: %s probe | {serve|airprint} SPOOL_DIRECTORY [PORT]\n", argv[0]);
         return EXIT_FAILURE;
     }
     char *end = NULL;
@@ -241,10 +243,10 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     pappl_system_t *system = papplSystemCreate(PAPPL_SOPTIONS_NO_TLS, MODEL, (int)port,
-        NULL, argv[2], "-", PAPPL_LOGLEVEL_INFO, NULL, false);
+        airprint ? "_universal,_print" : NULL, argv[2], "-", PAPPL_LOGLEVEL_INFO, NULL, false);
     if (system == NULL)
         return EXIT_FAILURE;
-    if (!papplSystemAddListeners(system, "127.0.0.1")) {
+    if (!papplSystemAddListeners(system, airprint ? NULL : "127.0.0.1")) {
         papplSystemDelete(system);
         return EXIT_FAILURE;
     }
@@ -258,7 +260,7 @@ int main(int argc, char **argv)
         papplSystemDelete(system);
         return EXIT_FAILURE;
     }
-    papplPrinterSetDNSSDName(printer, NULL);
+    papplPrinterSetDNSSDName(printer, airprint ? AIRPRINT_NAME : NULL);
     papplSystemSetDNSSDName(system, NULL);
     papplSystemSetDefaultPrinterID(system, 1);
     papplSystemRun(system);
