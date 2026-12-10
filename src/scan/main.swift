@@ -5,9 +5,9 @@ import dnssd
 
 private let name = "Lenovo M1520D Native Scanner"
 private let scannerID = "942ea7fe-284b-4c12-ad32-655e5a8924d1"
-private let dpi = 150
-private let imageWidth = 1240
-private let imageHeight = 1753
+private let resolutions = [150, 300, 600]
+private let platenWidth = 2480
+private let platenHeight = 3506
 private let port: UInt16 = 18632
 private let xmlNamespaces = """
 xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03" xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm"
@@ -15,7 +15,7 @@ xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03" xmlns:pwg="http://www
 
 private func advertise() throws -> DNSServiceRef {
     let strings = ["txtvers=1", "vers=2.63", "rs=eSCL", "ty=\(name)", "uuid=\(scannerID)",
-                   "pdl=image/jpeg", "cs=grayscale", "is=platen", "duplex=F"]
+                   "pdl=image/jpeg", "cs=color,grayscale", "is=platen", "duplex=F"]
     let txt = strings.flatMap { [UInt8($0.utf8.count)] + Array($0.utf8) }
     var ref: DNSServiceRef?
     let result = txt.withUnsafeBytes { bytes in
@@ -34,6 +34,10 @@ private func advertise() throws -> DNSServiceRef {
     return ref
 }
 
+private let resolutionCapabilities = resolutions.map { dpi in
+    "<scan:DiscreteResolution><scan:XResolution>\(dpi)</scan:XResolution><scan:YResolution>\(dpi)</scan:YResolution></scan:DiscreteResolution>"
+}.joined(separator: "\n")
+
 private let capabilities = """
 <?xml version="1.0" encoding="UTF-8"?>
 <scan:ScannerCapabilities \(xmlNamespaces)>
@@ -41,24 +45,40 @@ private let capabilities = """
   <pwg:MakeAndModel>\(name)</pwg:MakeAndModel>
   <scan:UUID>\(scannerID)</scan:UUID>
   <scan:Platen><scan:PlatenInputCaps>
-    <scan:MinWidth>16</scan:MinWidth><scan:MaxWidth>2480</scan:MaxWidth>
-    <scan:MinHeight>16</scan:MinHeight><scan:MaxHeight>3506</scan:MaxHeight>
+    <scan:MinWidth>16</scan:MinWidth><scan:MaxWidth>\(platenWidth)</scan:MaxWidth>
+    <scan:MinHeight>16</scan:MinHeight><scan:MaxHeight>\(platenHeight)</scan:MaxHeight>
     <scan:MaxScanRegions>1</scan:MaxScanRegions>
     <scan:SettingProfiles><scan:SettingProfile>
-      <scan:ColorModes><scan:ColorMode>Grayscale8</scan:ColorMode></scan:ColorModes>
+      <scan:ColorModes><scan:ColorMode>Grayscale8</scan:ColorMode><scan:ColorMode>RGB24</scan:ColorMode></scan:ColorModes>
       <scan:DocumentFormats><pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat><scan:DocumentFormatExt>image/jpeg</scan:DocumentFormatExt></scan:DocumentFormats>
       <scan:SupportedResolutions><scan:DiscreteResolutions>
-        <scan:DiscreteResolution><scan:XResolution>150</scan:XResolution><scan:YResolution>150</scan:YResolution></scan:DiscreteResolution>
+        \(resolutionCapabilities)
       </scan:DiscreteResolutions></scan:SupportedResolutions>
     </scan:SettingProfile></scan:SettingProfiles>
     <scan:SupportedIntents><scan:Intent>Document</scan:Intent><scan:Intent>Preview</scan:Intent></scan:SupportedIntents>
-    <scan:MaxOpticalXResolution>150</scan:MaxOpticalXResolution><scan:MaxOpticalYResolution>150</scan:MaxOpticalYResolution>
+    <scan:MaxOpticalXResolution>600</scan:MaxOpticalXResolution><scan:MaxOpticalYResolution>600</scan:MaxOpticalYResolution>
   </scan:PlatenInputCaps></scan:Platen>
 </scan:ScannerCapabilities>
 """
 
+private enum ScanMode: String {
+    case grayscale = "Grayscale8"
+    case color = "RGB24"
+
+    var argument: String { self == .color ? "rgb" : "gray" }
+    var channels: Int { self == .color ? 3 : 1 }
+    var netpbmMagic: String { self == .color ? "P6" : "P5" }
+    var colorSpace: CGColorSpace? {
+        self == .color ? CGColorSpace(name: CGColorSpace.sRGB) : CGColorSpaceCreateDeviceGray()
+    }
+}
+
 private struct ScanRegion {
-    var imageRect = CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight)
+    let dpi: Int
+    let mode: ScanMode
+    let imageRect: CGRect
+    var imageWidth: Int { platenWidth * dpi / 300 }
+    var imageHeight: Int { platenHeight * dpi / 300 }
 
     init?(settings: Data) {
         let xml = String(decoding: settings, as: UTF8.self)
@@ -71,22 +91,30 @@ private struct ScanRegion {
                   let range = Range(match.range(at: 1), in: xml) else { return nil }
             return xml[range].trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if [tag("XResolution"), tag("YResolution")].compactMap({ $0 }).contains(where: { $0 != String(dpi) }) { return nil }
+        let xResolution = tag("XResolution")
+        let yResolution = tag("YResolution")
+        guard let dpi = Int(xResolution ?? yResolution ?? "150"), resolutions.contains(dpi),
+              yResolution == nil || Int(yResolution ?? "") == dpi,
+              let mode = ScanMode(rawValue: tag("ColorMode") ?? ScanMode.grayscale.rawValue) else { return nil }
         if let source = tag("InputSource"), !["Platen", "Flatbed"].contains(source) { return nil }
-        if let color = tag("ColorMode"), color != "Grayscale8" { return nil }
         if let format = tag("DocumentFormatExt") ?? tag("DocumentFormat"), format != "image/jpeg" { return nil }
         func number(_ name: String, fallback: Int, maximum: Int) -> Int? {
             guard let value = tag(name) else { return fallback }
             guard let n = Int(value), n >= 0, n <= maximum else { return nil }
             return n
         }
-        guard let x = number("XOffset", fallback: 0, maximum: imageWidth * 2 - 1),
-              let y = number("YOffset", fallback: 0, maximum: imageHeight * 2 - 1),
-              let w = number("Width", fallback: imageWidth * 2 - x, maximum: imageWidth * 2 + 4),
-              let h = number("Height", fallback: imageHeight * 2 - y, maximum: imageHeight * 2 + 4),
-              w >= 2, h >= 2 else { return nil }
-        imageRect = CGRect(x: x / 2, y: y / 2, width: min(w / 2, imageWidth - x / 2),
-                           height: min(h / 2, imageHeight - y / 2))
+        guard let x = number("XOffset", fallback: 0, maximum: platenWidth - 1),
+              let y = number("YOffset", fallback: 0, maximum: platenHeight - 1),
+              let w = number("Width", fallback: platenWidth - x, maximum: platenWidth + 4),
+              let h = number("Height", fallback: platenHeight - y, maximum: platenHeight + 4) else { return nil }
+        let left = x * dpi / 300
+        let top = y * dpi / 300
+        let right = min(x + w, platenWidth) * dpi / 300
+        let bottom = min(y + h, platenHeight) * dpi / 300
+        guard w > 0, h > 0, right > left, bottom > top else { return nil }
+        self.dpi = dpi
+        self.mode = mode
+        imageRect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
     }
 }
 
@@ -94,19 +122,22 @@ private func capture(region: ScanRegion, binary: URL) throws -> Data {
     let process = Process()
     let output = Pipe()
     process.executableURL = binary
+    process.arguments = [String(region.dpi), region.mode.argument]
     process.standardOutput = output
     process.standardError = FileHandle.standardError
     try process.run()
     let pixels = output.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
-    let header = Data("P5\n\(imageWidth) \(imageHeight)\n255\n".utf8)
+    let header = Data("\(region.mode.netpbmMagic)\n\(region.imageWidth) \(region.imageHeight)\n255\n".utf8)
+    let rowBytes = region.imageWidth * region.mode.channels
     guard process.terminationStatus == 0 else {
         throw NSError(domain: "M1520D USB capture", code: Int(process.terminationStatus))
     }
-    guard pixels.count == header.count + imageWidth * imageHeight,
+    guard pixels.count == header.count + rowBytes * region.imageHeight,
           pixels.starts(with: header), let provider = CGDataProvider(data: Data(pixels.dropFirst(header.count)) as CFData),
-          let flatbed = CGImage(width: imageWidth, height: imageHeight, bitsPerComponent: 8,
-                                bitsPerPixel: 8, bytesPerRow: imageWidth, space: CGColorSpaceCreateDeviceGray(),
+          let space = region.mode.colorSpace,
+          let flatbed = CGImage(width: region.imageWidth, height: region.imageHeight, bitsPerComponent: 8,
+                                bitsPerPixel: region.mode.channels * 8, bytesPerRow: rowBytes, space: space,
                                 bitmapInfo: [], provider: provider, decode: nil, shouldInterpolate: false,
                                 intent: .defaultIntent), let image = flatbed.cropping(to: region.imageRect) else {
         throw NSError(domain: "M1520D scan", code: 1)
@@ -115,7 +146,7 @@ private func capture(region: ScanRegion, binary: URL) throws -> Data {
     guard let writer = CGImageDestinationCreateWithData(jpeg, "public.jpeg" as CFString, 1, nil) else {
         throw NSError(domain: "M1520D JPEG", code: 2)
     }
-    CGImageDestinationAddImage(writer, image, [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi,
+    CGImageDestinationAddImage(writer, image, [kCGImagePropertyDPIWidth: region.dpi, kCGImagePropertyDPIHeight: region.dpi,
                                                kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
     guard CGImageDestinationFinalize(writer) else { throw NSError(domain: "M1520D JPEG", code: 3) }
     return jpeg as Data
@@ -184,7 +215,7 @@ private final class ScanService {
                 return .empty(200)
             }
             guard request.method == "GET", path.count == 4, path[3] == "NextDocument" else { return .empty(404) }
-            let deadline = Date().addingTimeInterval(65)
+            let deadline = Date().addingTimeInterval(110)
             while job.state == "Processing" && condition.wait(until: deadline) {}
             if job.state == "Processing" { return .empty(503) }
             guard let image = job.image else { return .empty(404) }
