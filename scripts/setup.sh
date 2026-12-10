@@ -10,8 +10,16 @@ DATA="$HOME/Library/Application Support/Lenovo M1520D Native"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 SERVICE="gui/$UID_NUMBER/$LABEL"
 
-existing_uri() {
-    LC_ALL=C /usr/bin/lpstat -v "$QUEUE" 2>/dev/null | sed 's/^[^:]*: //'
+queue_exists() {
+    /usr/bin/lpstat -v "$QUEUE" >/dev/null 2>&1
+}
+
+owns_queue() {
+    route=$(/usr/bin/lpstat -v "$QUEUE" 2>/dev/null) || return 1
+    case "$route" in
+        *"$URI") return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 case "${1:-install}" in
@@ -29,8 +37,7 @@ install)
         echo 'Missing build/m1520d-printer. Run make deps && make, or use the compiled release.' >&2
         exit 1
     }
-    old_uri=$(existing_uri)
-    if [ -n "$old_uri" ] && [ "$old_uri" != "$URI" ]; then
+    if queue_exists && ! owns_queue; then
         echo "The CUPS queue $QUEUE belongs to another device." >&2
         exit 1
     fi
@@ -77,8 +84,7 @@ install)
     /usr/bin/lpstat -v "$QUEUE"
     ;;
 uninstall)
-    old_uri=$(existing_uri)
-    if [ "$old_uri" = "$URI" ]; then
+    if owns_queue; then
         /usr/sbin/lpadmin -x "$QUEUE"
     fi
     if launchctl print "$SERVICE" >/dev/null 2>&1; then
