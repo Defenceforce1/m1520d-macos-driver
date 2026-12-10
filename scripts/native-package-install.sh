@@ -148,6 +148,10 @@ case "$phase" in
         fi
         rm -f "$marker"
         trap - EXIT HUP INT TERM
+        # Seed the supply cache without sending print data to the device.
+        printf '#CUPS-COMMAND\nReportLevels\n' |
+            lp -d "$queue" -t 'M1520D ReportLevels' -o job-sheets=none \
+                -o document-format=application/vnd.cups-command || true
         ;;
     *) exit 2 ;;
 esac

@@ -1,7 +1,9 @@
 #include "raster.h"
+#include "printer-status.h"
 
 #include <cups/cups.h>
 #include <cups/pwg.h>
+#include <cups/sidechannel.h>
 #include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
@@ -9,6 +11,65 @@
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+
+static void report_supplies(double timeout)
+{
+    unsigned char reply[M1520D_DEVICE_ID_SIZE];
+    int size = sizeof(reply) - 2;
+    if (cupsSideChannelDoRequest(CUPS_SC_CMD_GET_DEVICE_ID, (char *)reply + 2, &size, timeout) != CUPS_SC_STATUS_OK ||
+        size <= 0 || size > (int)sizeof(reply) - 2)
+        return;
+
+    // The USB backend returns just the textual ID. Restore the length prefix for the USB status decoder.
+    size += 2;
+    reply[0] = (unsigned char)(size >> 8);
+    reply[1] = (unsigned char)size;
+    m1520d_printer_status_t status = m1520d_unknown_status();
+    m1520d_decode_device_id(&status, reply, (size_t)size);
+    if (status.toner_percent < 0 && status.drum_percent < 0)
+        return;
+
+    fputs("ATTR: marker-names='\"Black Toner\"','\"Drum\"'\n"
+          "ATTR: marker-types=toner,opc\n"
+          "ATTR: marker-colors=#000000,none\n"
+          "ATTR: marker-low-levels=5,5\n"
+          "ATTR: marker-high-levels=100,100\n", stderr);
+    fprintf(stderr, "ATTR: marker-levels=%d,%d\n", status.toner_percent, status.drum_percent);
+}
+
+static int command_job(const char *file)
+{
+    FILE *input = file ? fopen(file, "r") : stdin;
+    if (!input)
+        return 1;
+
+    bool report = false;
+    bool valid = true;
+    char line[256];
+    while (fgets(line, sizeof(line), input)) {
+        char *command = line + strspn(line, " \t");
+        command[strcspn(command, "\r\n")] = '\0';
+        size_t length = strlen(command);
+        while (length && (command[length - 1] == ' ' || command[length - 1] == '\t'))
+            command[--length] = '\0';
+        if (!length || *command == '#')
+            continue;
+        if (strcasecmp(command, "ReportLevels")) {
+            valid = false;
+            break;
+        }
+        report = true;
+    }
+    valid = valid && !ferror(input) && report;
+    if (file)
+        fclose(input);
+    if (!valid) {
+        fputs("ERROR: Unsupported M1520D printer command.\n", stderr);
+        return 1;
+    }
+    report_supplies(3.0);
+    return 0;
+}
 
 static bool write_file(void *output, const void *bytes, size_t count)
 {
@@ -126,7 +187,7 @@ static bool filter(cups_raster_t *input, FILE *buffer, const char *title, unsign
     const char *stock = cupsGetOption("MediaType", count, parsed);
     if (!stock)
         stock = cupsGetOption("media-type", count, parsed);
-    bool draft = (quality && !strcmp(quality, "Draft")) || (ipp_quality && !strcmp(ipp_quality, "3"));
+    bool draft = (quality && !strcasecmp(quality, "draft")) || (ipp_quality && !strcmp(ipp_quality, "3"));
     struct raster_job state = {.toner_mode = draft ? M1520D_TONER_DRAFT : M1520D_TONER_OFF};
     const char *toner = cupsGetOption("m1520d-toner", count, parsed);
     if (toner && !strcmp(toner, "on"))
@@ -199,6 +260,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "ERROR: Expected CUPS job-id user title copies options [file].\n");
         return 1;
     }
+    const char *content_type = getenv("CONTENT_TYPE");
+    if (content_type && !strcmp(content_type, "application/vnd.cups-command"))
+        return command_job(argc == 7 ? argv[6] : NULL);
+
     int fd = argc == 7 ? open(argv[6], O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
     cups_raster_t *input = fd < 0 ? NULL : cupsRasterOpen(fd, CUPS_RASTER_READ);
     FILE *buffer = input ? tmpfile() : NULL;
@@ -207,6 +272,7 @@ int main(int argc, char **argv)
     bool ok = buffer && end != argv[4] && *end == '\0' && copies > 0 && copies <= 99 &&
         filter(input, buffer, argv[3], (unsigned)copies, argv[5]) && fseek(buffer, 0, SEEK_SET) == 0;
     if (ok) {
+        report_supplies(0.25);
         unsigned char bytes[32768];
         size_t count;
         while ((count = fread(bytes, 1, sizeof(bytes), buffer)) != 0 && ok)

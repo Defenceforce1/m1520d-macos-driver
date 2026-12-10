@@ -1,6 +1,6 @@
 *PPD-Adobe: "4.3"
 *FormatVersion: "4.3"
-*FileVersion: "2.3"
+*FileVersion: "2.4"
 *LanguageVersion: English
 *LanguageEncoding: ISOLatin1
 *PSVersion: "(3010.000) 0"
@@ -17,9 +17,11 @@
 *cupsSNMPSupplies: False
 *cupsLanguages: "zh_CN"
 *cupsManualCopies: true
+*cupsCommands: "ReportLevels"
 *cupsFilter2: "image/pwg-raster application/vnd.m1520d-lhpl 50 /Applications/M1520D.app/Contents/Helpers/m1520d-cups-filter"
 *cupsFilter2: "image/urf application/vnd.m1520d-lhpl 50 /Applications/M1520D.app/Contents/Helpers/m1520d-cups-filter"
 *cupsFilter2: "application/vnd.cups-raster application/vnd.m1520d-lhpl 50 /Applications/M1520D.app/Contents/Helpers/m1520d-cups-filter"
+*cupsFilter2: "application/vnd.cups-command application/vnd.m1520d-lhpl 50 /Applications/M1520D.app/Contents/Helpers/m1520d-cups-filter"
 *OpenUI *PageSize/Page Size: PickOne
 *zh_CN.Translation PageSize/纸张大小: ""
 *zh_CN.PageSize 185x260mm/16K: ""
@@ -118,16 +120,48 @@
 *Duplex DuplexTumble: "<</Duplex true/Tumble true>>setpagedevice"
 *zh_CN.Duplex DuplexTumble/短边（横向）: ""
 *CloseUI: *Duplex
+*UIConstraints: *Duplex *PageSize 185x260mm
+*UIConstraints: *PageSize 185x260mm *Duplex
+*UIConstraints: *Duplex *PageSize A5
+*UIConstraints: *PageSize A5 *Duplex
+*UIConstraints: *Duplex *PageSize A6
+*UIConstraints: *PageSize A6 *Duplex
+*UIConstraints: *Duplex *PageSize B5
+*UIConstraints: *PageSize B5 *Duplex
+*UIConstraints: *Duplex *PageSize B6
+*UIConstraints: *PageSize B6 *Duplex
+*UIConstraints: *Duplex *PageSize Executive
+*UIConstraints: *PageSize Executive *Duplex
+*UIConstraints: *Duplex *PageSize Custom
+*UIConstraints: *PageSize Custom *Duplex
+*UIConstraints: *Duplex *MediaType StationeryHeavyweight
+*UIConstraints: *MediaType StationeryHeavyweight *Duplex
+*UIConstraints: *Duplex *MediaType Labels
+*UIConstraints: *MediaType Labels *Duplex
 *cupsBackSide: Normal
-*DefaultResolution: 600dpi
 *OpenUI *cupsPrintQuality: PickOne
 *OrderDependency: 10 AnySetup *cupsPrintQuality
 *zh_CN.Translation cupsPrintQuality/打印质量: ""
 *DefaultcupsPrintQuality: Normal
-*cupsPrintQuality Draft: "<</HWResolution[600 600]>>setpagedevice"
+*cupsPrintQuality Draft/Draft: "<</HWResolution[600 600]>>setpagedevice"
 *zh_CN.cupsPrintQuality Draft/打样: ""
-*cupsPrintQuality Normal: "<</HWResolution[600 600]>>setpagedevice"
+*cupsPrintQuality Normal/Normal: "<</HWResolution[600 600]>>setpagedevice"
 *zh_CN.cupsPrintQuality Normal/正常: ""
-*cupsPrintQuality High: "<</HWResolution[1200 1200]>>setpagedevice"
+*cupsPrintQuality High/High: "<</HWResolution[1200 1200]>>setpagedevice"
 *zh_CN.cupsPrintQuality High/高: ""
 *CloseUI: *cupsPrintQuality
+*APPrinterPreset General_on_Plain_Paper_-_Draft/Draft: "*cupsPrintQuality Draft com.apple.print.preset.graphicsType General com.apple.print.preset.quality low com.apple.print.preset.output-mode monochrome"
+*APPrinterPreset General_on_Plain_Paper/Normal: "*cupsPrintQuality Normal com.apple.print.preset.graphicsType General com.apple.print.preset.quality mid com.apple.print.preset.output-mode monochrome"
+*APPrinterPreset General_on_Plain_Paper_-_High/High: "*cupsPrintQuality High com.apple.print.preset.graphicsType General com.apple.print.preset.quality high com.apple.print.preset.output-mode monochrome"
+*zh_CN.APPrinterPreset General_on_Plain_Paper_-_Draft/打样: ""
+*zh_CN.APPrinterPreset General_on_Plain_Paper/正常: ""
+*zh_CN.APPrinterPreset General_on_Plain_Paper_-_High/高: ""
+*OpenUI *Resolution/Resolution: PickOne
+*OrderDependency: 20 AnySetup *Resolution
+*zh_CN.Translation Resolution/分辨率: ""
+*DefaultResolution: 600dpi
+*Resolution 600dpi/600 dpi: ""
+*zh_CN.Resolution 600dpi/600 dpi: ""
+*Resolution 1200dpi/1200 dpi: "<</HWResolution[1200 1200]>>setpagedevice"
+*zh_CN.Resolution 1200dpi/1200 dpi: ""
+*CloseUI: *Resolution

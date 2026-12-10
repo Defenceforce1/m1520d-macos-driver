@@ -30,9 +30,9 @@ build/m1520d-printer: $(SOURCES) $(ENCODER_HEADERS) $(USB_STATUS_HEADERS) $(LIBR
 .PHONY: cups-filter
 cups-filter: build/m1520d-cups-filter
 
-build/m1520d-cups-filter: src/cups-filter.c $(ENCODER) $(ENCODER_HEADERS)
+build/m1520d-cups-filter: src/cups-filter.c src/printer-status.c src/printer-status.h $(ENCODER) $(ENCODER_HEADERS) $(PAPPL)/pappl/libpappl.a
 	mkdir -p build
-	$(CC) $(CFLAGS) -Ivendor/jbig $(filter %.c,$^) -lcups -o $@
+	$(CC) $(CFLAGS) -I'$(PAPPL)' -Ivendor/jbig $(filter %.c,$^) -lcups -o $@
 
 build/m1520d-device-info: src/device-info.c src/maintenance.c src/maintenance.h $(USB_STATUS) $(USB_STATUS_HEADERS) $(USB_LIBRARY) $(PAPPL)/pappl/libpappl.a
 	mkdir -p build
