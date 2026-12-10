@@ -10,7 +10,9 @@ USB_STATUS = src/usb-status.c src/printer-status.c
 USB_STATUS_HEADERS = src/usb.h src/printer-status.h
 USB_LIBRARY = $(USB)/libusb/.libs/libusb-1.0.a
 USB_FRAMEWORKS = -framework CoreFoundation -framework IOKit -framework Security
-SOURCES = src/main.c src/lhpl.c src/tone.c src/usb.c $(USB_STATUS) vendor/jbig/jbig85.c vendor/jbig/jbig_ar.c
+ENCODER = src/lhpl.c src/tone.c src/raster.c vendor/jbig/jbig85.c vendor/jbig/jbig_ar.c
+ENCODER_HEADERS = src/lhpl.h src/tone.h src/raster.h
+SOURCES = src/main.c src/usb.c $(USB_STATUS) $(ENCODER)
 FRAMEWORKS = -framework AppKit -framework CoreFoundation -framework SystemConfiguration \
              -framework IOKit -framework Security
 
@@ -20,10 +22,17 @@ all: build/m1520d-printer build/m1520d-device-info
 deps:
 	MACOSX_DEPLOYMENT_TARGET=$(TARGET) ./scripts/build-deps.sh '$(DEPS)'
 
-build/m1520d-printer: $(SOURCES) src/lhpl.h src/tone.h $(USB_STATUS_HEADERS) $(LIBRARIES)
+build/m1520d-printer: $(SOURCES) $(ENCODER_HEADERS) $(USB_STATUS_HEADERS) $(LIBRARIES)
 	mkdir -p build
 	$(CC) $(CFLAGS) -I'$(PAPPL)' -I'$(USB)/libusb' -Ivendor/jbig $(SOURCES) \
 	    $(foreach library,$(LIBRARIES),'$(library)') -lcups -lpam -lz $(FRAMEWORKS) -o $@
+
+.PHONY: cups-filter
+cups-filter: build/m1520d-cups-filter
+
+build/m1520d-cups-filter: src/cups-filter.c $(ENCODER) $(ENCODER_HEADERS)
+	mkdir -p build
+	$(CC) $(CFLAGS) -Ivendor/jbig $(filter %.c,$^) -lcups -o $@
 
 build/m1520d-device-info: src/device-info.c src/maintenance.c src/maintenance.h $(USB_STATUS) $(USB_STATUS_HEADERS) $(USB_LIBRARY) $(PAPPL)/pappl/libpappl.a
 	mkdir -p build
@@ -61,13 +70,34 @@ build/m1520d-capture: src/scan/capture.c $(USB_LIBRARY)
 	mkdir -p build
 	$(CC) $(CFLAGS) -I'$(USB)/libusb' $< '$(USB_LIBRARY)' $(USB_FRAMEWORKS) -o $@
 
-build/m1520d-scan-service: src/scan/HTTPServer.swift src/scan/ScanRaster.swift src/scan/main.swift
+build/m1520d-scan-service: src/scan/HTTPServer.swift src/scan/ActivatedHTTPServer.swift src/scan/ScanRaster.swift src/scan/main.swift
 	mkdir -p build
 	xcrun swiftc -swift-version 5 -module-cache-path build/swift-module-cache -O \
 	    -target arm64-apple-macosx$(TARGET) $^ -o $@
 
+ICA_APP = build/M1520D-Scanner.app
+
+.PHONY: ica
+ica: $(ICA_APP)/Contents/_CodeSignature/CodeResources
+
+build/m1520d-ica.o: src/scan/ica/Scanner.m
+	mkdir -p build
+	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
+
+$(ICA_APP)/Contents/_CodeSignature/CodeResources: build/m1520d-ica.o build/m1520d-capture src/scan/ScanRaster.swift src/scan/ica/CaptureBridge.swift src/scan/ica/Info.plist src/scan/ica/DeviceMatchingInfo.plist
+	mkdir -p '$(ICA_APP)/Contents/MacOS' '$(ICA_APP)/Contents/Resources'
+	xcrun swiftc -swift-version 5 -module-cache-path build/swift-module-cache -O \
+	    -target arm64-apple-macosx$(TARGET) $(filter %.swift %.o,$^) \
+	    -framework ICADevices -o '$(ICA_APP)/Contents/MacOS/M1520DScanner'
+	install -m 755 build/m1520d-capture '$(ICA_APP)/Contents/MacOS/m1520d-capture'
+	install -m 644 src/scan/ica/Info.plist '$(ICA_APP)/Contents/Info.plist'
+	install -m 644 src/scan/ica/DeviceMatchingInfo.plist '$(ICA_APP)/Contents/Resources/DeviceMatchingInfo.plist'
+	/usr/bin/codesign --force --sign - '$(ICA_APP)'
+
 SETTINGS_APP = build/M1520D-Settings.app
 SETTINGS_SOURCES = src/settings/PrintSettings.swift src/settings/SettingsApp.swift \
+                   src/settings/DriverSession.swift \
+                   src/settings/CopyJob.swift src/settings/CopyView.swift \
                    src/settings/DeviceInfoView.swift src/settings/PrintJobView.swift src/settings/PrintBlankPages.swift \
                    src/settings/MultiPageScan.swift \
                    src/settings/MultiPageScanView.swift src/scan/ScanRaster.swift
@@ -76,11 +106,25 @@ SETTINGS_TONE = build/settings-tone.o
 .PHONY: settings
 settings: $(SETTINGS_APP)/Contents/_CodeSignature/CodeResources
 
+NATIVE_SETTINGS_APP = build/native/M1520D.app
+
+.PHONY: settings-native
+settings-native: $(NATIVE_SETTINGS_APP)/Contents/_CodeSignature/CodeResources
+
+$(NATIVE_SETTINGS_APP)/Contents/_CodeSignature/CodeResources: $(SETTINGS_APP)/Contents/_CodeSignature/CodeResources $(ICA_APP)/Contents/_CodeSignature/CodeResources build/m1520d-cups-filter src/cups/M1520D.ppd
+	/usr/bin/ditto '$(SETTINGS_APP)' '$(NATIVE_SETTINGS_APP)'
+	mkdir -p '$(NATIVE_SETTINGS_APP)/Contents/PlugIns'
+	/usr/bin/ditto '$(ICA_APP)' '$(NATIVE_SETTINGS_APP)/Contents/PlugIns/M1520D-Scanner.app'
+	install -m 755 build/m1520d-cups-filter '$(NATIVE_SETTINGS_APP)/Contents/Helpers/m1520d-cups-filter'
+	install -m 644 src/cups/M1520D.ppd '$(NATIVE_SETTINGS_APP)/Contents/Resources/M1520D.ppd'
+	/usr/bin/codesign --force --sign - '$(NATIVE_SETTINGS_APP)'
+	/usr/bin/codesign --verify --deep --strict '$(NATIVE_SETTINGS_APP)'
+
 $(SETTINGS_TONE): src/tone.c src/tone.h
 	mkdir -p build
 	$(CC) $(CFLAGS) -c src/tone.c -o $@
 
-$(SETTINGS_APP)/Contents/_CodeSignature/CodeResources: $(SETTINGS_SOURCES) $(SETTINGS_TONE) src/settings/module.modulemap src/settings/Info.plist scripts/setup.sh build/m1520d-capture build/m1520d-device-info
+$(SETTINGS_APP)/Contents/_CodeSignature/CodeResources: $(SETTINGS_SOURCES) $(SETTINGS_TONE) src/settings/module.modulemap src/settings/Info.plist scripts/setup.sh build/m1520d-capture build/m1520d-device-info build/m1520d-printer build/m1520d-scan-service
 	mkdir -p '$(SETTINGS_APP)/Contents/MacOS' '$(SETTINGS_APP)/Contents/Resources' '$(SETTINGS_APP)/Contents/Helpers'
 	xcrun swiftc -swift-version 5 -module-cache-path build/swift-module-cache -O \
 	    -target arm64-apple-macosx$(TARGET) -I src/settings $(SETTINGS_SOURCES) $(SETTINGS_TONE) \
@@ -89,4 +133,6 @@ $(SETTINGS_APP)/Contents/_CodeSignature/CodeResources: $(SETTINGS_SOURCES) $(SET
 	install -m 755 scripts/setup.sh '$(SETTINGS_APP)/Contents/Resources/setup.sh'
 	install -m 755 build/m1520d-capture '$(SETTINGS_APP)/Contents/Helpers/m1520d-capture'
 	install -m 755 build/m1520d-device-info '$(SETTINGS_APP)/Contents/Helpers/m1520d-device-info'
+	install -m 755 build/m1520d-printer '$(SETTINGS_APP)/Contents/Helpers/m1520d-printer'
+	install -m 755 build/m1520d-scan-service '$(SETTINGS_APP)/Contents/Helpers/m1520d-scan-service'
 	/usr/bin/codesign --force --sign - '$(SETTINGS_APP)'

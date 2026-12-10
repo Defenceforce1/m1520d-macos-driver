@@ -1,0 +1,66 @@
+#!/bin/sh
+set -eu
+export COPYFILE_DISABLE=1
+
+profile=native
+local_device_icon=false
+while [ "$#" -gt 1 ]; do
+    case "$1" in
+        --test) profile=test ;;
+        --local-device-icon) local_device_icon=true ;;
+        *) break ;;
+    esac
+    shift
+done
+[ "$#" = 1 ] || { echo "Usage: $0 [--test] [--local-device-icon] OUTPUT.pkg" >&2; exit 2; }
+source_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+output_dir=$(CDPATH= cd -- "$(dirname -- "$1")" && pwd -P)
+output="$output_dir/$(basename -- "$1")"
+case "$output" in *.pkg) ;; *) echo 'The output must end in .pkg.' >&2; exit 2 ;; esac
+[ ! -e "$output" ] && [ ! -L "$output" ]
+
+staging=$(mktemp -d)
+trap 'rm -rf "$staging"' EXIT
+trap 'exit 1' HUP INT TERM
+root="$staging/root"
+scripts="$staging/scripts"
+bundle_id=io.github.m1520d.settings
+app='/Applications/M1520D.app'
+if [ "$profile" = test ]; then
+    bundle_id=io.github.m1520d.settings.install-test
+    app='/Applications/M1520D-Install-Test.app'
+fi
+mkdir -p "$root/Applications" "$root/Library/Image Capture/Devices" "$scripts"
+/usr/bin/ditto "$source_dir/build/native/M1520D.app" "$root$app"
+info="$root$app/Contents/Info.plist"
+/usr/bin/plutil -replace CFBundleIdentifier -string "$bundle_id" "$info"
+/usr/bin/plutil -replace CFBundleName -string "$(basename "$app" .app)" "$info"
+if [ "$profile" = test ]; then
+    module="$root$app/Contents/PlugIns/M1520D-Scanner.app"
+    /usr/bin/plutil -replace CFBundleIdentifier -string "$bundle_id.ica" "$module/Contents/Info.plist"
+    /usr/bin/codesign --force --sign - "$module"
+fi
+if $local_device_icon; then
+    install -m 644 '/Library/Printers/Lenovo/Icons/Lenovo CMFP.icns' "$root$app/Contents/Resources/M1520D.icns"
+    /usr/bin/plutil -insert CFBundleIconFile -string M1520D.icns "$info"
+fi
+/usr/bin/codesign --force --sign - "$root$app"
+/usr/bin/codesign --verify --deep --strict "$root$app"
+ln -s "$app/Contents/PlugIns/M1520D-Scanner.app" "$root/Library/Image Capture/Devices/$bundle_id.ica.app"
+
+install -m 755 "$source_dir/scripts/native-package-install.sh" "$scripts/register"
+for hook in preinstall postinstall; do
+    cat > "$scripts/$hook" <<EOF
+#!/bin/sh
+exec /bin/sh "\$(dirname "\$0")/register" "$hook" "$profile" "\$3"
+EOF
+    chmod 755 "$scripts/$hook"
+done
+/usr/bin/pkgbuild --analyze --root "$root" "$staging/components.plist"
+/usr/bin/plutil -replace 0.BundleIsRelocatable -bool NO "$staging/components.plist"
+version=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$info")
+/usr/bin/pkgbuild --root "$root" --component-plist "$staging/components.plist" --scripts "$scripts" \
+    --install-location / --identifier "$bundle_id" --version "$version" "$staging/installer.pkg"
+mv -n "$staging/installer.pkg" "$output"
+[ ! -e "$staging/installer.pkg" ]
+printf '%s\n' "$output"

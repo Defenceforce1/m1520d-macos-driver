@@ -1,0 +1,153 @@
+#!/bin/sh
+set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH LC_ALL=C
+unset CUPS_SERVER IPP_PORT
+
+phase=$1
+profile=$2
+target=$3
+[ "$(id -u)" = 0 ] && [ "$target" = / ]
+case "$profile" in
+    native)
+        app=/Applications/M1520D.app
+        name='Lenovo M1520D (Native)'
+        queue=Lenovo_M1520D_Native
+        bundle_id=io.github.m1520d.settings
+        ;;
+    test)
+        app='/Applications/M1520D-Install-Test.app'
+        name='Lenovo M1520D Install Test'
+        queue=Lenovo_M1520D_Install_Test
+        bundle_id=io.github.m1520d.settings.install-test
+        ;;
+    *) exit 2 ;;
+esac
+state=$(dirname "$0")/install-state
+module="$app/Contents/PlugIns/M1520D-Scanner.app"
+scanner_link="/Library/Image Capture/Devices/$bundle_id.ica.app"
+ppd="/etc/cups/ppd/$queue.ppd"
+filter="$app/Contents/Helpers/m1520d-cups-filter"
+legacy_route=ipp://127.0.0.1:18631/ipp/print
+marker="/var/run/$bundle_id.installing"
+
+discover_usb() {
+    lpinfo --include-schemes usb -v | sed -n 's|^direct \(usb://Lenovo/M1520D?serial=[A-Za-z0-9][A-Za-z0-9]*\)$|\1|p'
+}
+
+fail() {
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+
+case "$phase" in
+    preinstall)
+        usb=$(discover_usb)
+        [ "$(printf '%s\n' "$usb" | grep -c '^usb://Lenovo/M1520D?serial=' || true)" = 1 ] ||
+            fail '请只连接一台已开机的 M1520D，再重新运行安装器。'
+        if [ -e "$scanner_link" ] || [ -L "$scanner_link" ]; then
+            [ -L "$scanner_link" ] && [ "$(readlink "$scanner_link")" = "$module" ] ||
+                fail '扫描仪注册路径已被其他软件使用。'
+        fi
+        if [ -e "$app" ] || [ -L "$app" ]; then
+            [ ! -L "$app" ] &&
+                [ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" 2>/dev/null)" = "$bundle_id" ] ||
+                fail '应用程序文件夹中的目标名称已被其他软件使用。'
+        fi
+        original_route=
+        if route=$(lpstat -v "$queue" 2>/dev/null); then
+            case "$route" in
+                *"$legacy_route")
+                    [ "$profile" = native ] || fail '同名打印队列已被其他驱动使用。'
+                    original_route=$legacy_route
+                    ;;
+                *"$usb")
+                    grep -Fq "$filter" "$ppd" || fail '同名打印队列已被其他驱动使用。'
+                    original_route=$usb
+                    ;;
+                *) fail '同名打印队列已被其他驱动使用。' ;;
+            esac
+            [ -z "$(lpstat -W not-completed -o "$queue")" ] || fail '请等打印队列中的作业完成后再安装。'
+            [ -r "$ppd" ] || fail '无法备份现有打印队列。'
+        fi
+        mkdir -m 700 "$state"
+        printf '%s\n' "$usb" > "$state/usb"
+        if [ -n "$original_route" ]; then
+            cp "$ppd" "$state/previous.ppd"
+            printf '%s\n' "$original_route" > "$state/previous-route"
+            lpoptions -p "$queue" | tr ' ' '\n' | sed -n 's/^printer-is-shared=//p' > "$state/previous-sharing"
+        fi
+        if [ -L "$scanner_link" ]; then touch "$state/previous-link"; fi
+        if [ -d "$app" ]; then /usr/bin/ditto "$app" "$state/previous.app"; fi
+        touch "$state/prepared"
+        touch "$marker"
+        ;;
+    postinstall)
+        [ -f "$state/prepared" ] || fail '无法读取安装预检结果。'
+        queue_modified=false
+        added_airprint=false
+        rollback() {
+            result=$?
+            rm -f "$marker"
+            [ "$result" -ne 0 ] || return 0
+            if $added_airprint; then /bin/sh "$app/Contents/Resources/setup.sh" session-mode serve || true; fi
+            if $queue_modified; then
+                if [ -f "$state/previous.ppd" ]; then
+                    lpadmin -p "$queue" -v "$(cat "$state/previous-route")" -P "$state/previous.ppd" \
+                        -o "printer-is-shared=$(cat "$state/previous-sharing")" || true
+                else
+                    lpadmin -x "$queue" || true
+                fi
+            fi
+            if [ ! -e "$state/previous-link" ] && [ -L "$scanner_link" ] &&
+                [ "$(readlink "$scanner_link")" = "$module" ]; then rm -f "$scanner_link"; fi
+            if [ -d "$app" ] && [ ! -L "$app" ] &&
+                [ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" 2>/dev/null)" = "$bundle_id" ]; then
+                rm -rf "$app"
+                if [ -d "$state/previous.app" ]; then /usr/bin/ditto "$state/previous.app" "$app"; fi
+            fi
+        }
+        trap rollback EXIT
+        trap 'exit 1' HUP INT TERM
+        codesign --verify --deep --strict "$app"
+        [ -L "$scanner_link" ] && [ "$(readlink "$scanner_link")" = "$module" ]
+        [ -x "$filter" ] && [ -e "$module/Contents/MacOS/M1520DScanner" ]
+        usb=$(cat "$state/usb")
+        [ "$(discover_usb)" = "$usb" ] || fail '安装时 USB 连接发生变化，请重新连接后再试。'
+        serial=${usb##*serial=}
+        # macOS identifies this USB scanner by the first 16 bytes of its serial.
+        uuid=$(printf '%.16s' "$serial" | hexdump -ve '/1 "%02X"' |
+            awk '{s=$0 "00000000000000000000000000000000"; print substr(s,1,8) "-" substr(s,9,4) "-" substr(s,13,4) "-" substr(s,17,4) "-" substr(s,21,12)}')
+        configured="$state/M1520D.ppd"
+        sed "s|/Applications/M1520D.app/Contents/Helpers/m1520d-cups-filter|$filter|g" \
+            "$app/Contents/Resources/M1520D.ppd" > "$configured"
+        printf '*APScannerUUID: "%s"\n*APICADriver: True\n*APScannerModulePath: "%s"\n' "$uuid" "$module" >> "$configured"
+        icon="$app/Contents/Resources/M1520D.icns"
+        if [ ! -r "$icon" ]; then icon='/Library/Printers/Lenovo/Icons/Lenovo CMFP.icns'; fi
+        if [ -r "$icon" ]; then printf '*APPrinterIconPath: "%s"\n' "$icon" >> "$configured"; fi
+        cupstestppd -q "$configured"
+        sharing=false
+        if [ -f "$state/previous-sharing" ] && [ "$(cat "$state/previous-sharing")" = true ]; then sharing=true; fi
+        queue_modified=true
+        lpadmin -p "$queue" -D "$name" -v "$usb" -P "$configured" -o "printer-is-shared=$sharing" -E
+        lpstat -v "$queue" | grep -Fq "$usb"
+        if [ "$profile" = native ]; then
+            console_user=$(stat -f '%Su' /dev/console)
+            console_uid=$(stat -f '%u' /dev/console)
+            if [ "$console_uid" -gt 0 ] && [ "$console_user" != _mbsetupuser ]; then
+                legacy_mode=$(sudo -H -u "$console_user" /bin/sh -c '
+                    config="$HOME/Library/Application Support/Lenovo M1520D Native/session-mode"
+                    if [ -f "$config" ]; then /bin/cat "$config"; fi')
+                if [ "$legacy_mode" = airprint ]; then
+                    if ! launchctl print system/io.github.m1520d.cups.airprint >/dev/null 2>&1; then added_airprint=true; fi
+                    /bin/sh "$app/Contents/Resources/setup.sh" session-mode airprint
+                fi
+                launchctl asuser "$console_uid" sudo -H -u "$console_user" /bin/sh \
+                    "$app/Contents/Resources/setup.sh" native-migrate
+            fi
+        fi
+        rm -f "$marker"
+        trap - EXIT HUP INT TERM
+        ;;
+    *) exit 2 ;;
+esac

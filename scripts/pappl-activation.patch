@@ -1,0 +1,104 @@
+diff --git a/pappl/system.h b/pappl/system.h
+--- a/pappl/system.h
++++ b/pappl/system.h
+@@ -153,6 +153,7 @@
+ 
+ extern void		papplSystemAddEvent(pappl_system_t *system, pappl_printer_t *printer, pappl_job_t *job, pappl_event_t event, const char *message, ...) _PAPPL_FORMAT(5, 6) _PAPPL_PUBLIC;
+ extern void		papplSystemAddLink(pappl_system_t *system, const char *label, const char *path_or_url, pappl_loptions_t options) _PAPPL_PUBLIC;
++extern bool		papplSystemAdoptListener(pappl_system_t *system, int fd, int idle_timeout) _PAPPL_PUBLIC;
+ extern bool		papplSystemAddListeners(pappl_system_t *system, const char *name) _PAPPL_PUBLIC;
+ extern void		papplSystemAddMIMEFilter(pappl_system_t *system, const char *srctype, const char *dsttype, pappl_mime_filter_cb_t cb, void *data) _PAPPL_PUBLIC;
+ extern void		papplSystemAddResourceCallback(pappl_system_t *system, const char *path, const char *format, pappl_resource_cb_t cb, void *data) _PAPPL_PUBLIC;
+diff --git a/pappl/system-private.h b/pappl/system-private.h
+--- a/pappl/system-private.h
++++ b/pappl/system-private.h
+@@ -92,6 +92,7 @@
+   time_t		session_time;		// Session key time
+   cups_len_t		num_listeners;		// Number of listener sockets
+   struct pollfd		listeners[_PAPPL_MAX_LISTENERS];
++  int			idle_timeout;		// Shut down after this many seconds without clients or jobs
+ 						// Listener sockets
+   int			num_clients,		// Current number of clients
+ 			max_clients;		// Maximum number of clients
+diff --git a/pappl/system-accessors.c b/pappl/system-accessors.c
+--- a/pappl/system-accessors.c
++++ b/pappl/system-accessors.c
+@@ -34,6 +34,22 @@
+ 
+ 
+ //
++// Adopt a listening socket owned by the operating system. On success PAPPL owns fd.
++//
++bool
++papplSystemAdoptListener(pappl_system_t *system, int fd, int idle_timeout)
++{
++  if (!system || system->is_running || fd < 0 || idle_timeout <= 0 ||
++      system->num_listeners >= _PAPPL_MAX_LISTENERS)
++    return (false);
++
++  system->listeners[system->num_listeners].fd = fd;
++  system->listeners[system->num_listeners ++].events = POLLIN;
++  system->idle_timeout = idle_timeout;
++  return (true);
++}
++
++//
+ // 'papplSystemAddListeners()' - Add network or domain socket listeners.
+ //
+ // This function adds socket listeners.  The "name" parameter specifies the
+diff --git a/pappl/system.c b/pappl/system.c
+--- a/pappl/system.c
++++ b/pappl/system.c
+@@ -627,6 +627,8 @@
+     }
+   }
+ 
++  time_t idle_since = time(NULL);
++
+   // Loop until we are shutdown or have a hard error...
+   papplLog(system, PAPPL_LOGLEVEL_DEBUG, "Entering run loop.");
+ 
+@@ -652,6 +654,9 @@
+       next = curtime.tv_sec + 1;
+     else
+       next = curtime.tv_sec + 30;
++
++    if (system->idle_timeout && next > curtime.tv_sec + 1)
++      next = curtime.tv_sec + 1;
+ 
+     if ((timer = (_pappl_timer_t *)cupsArrayGetFirst(system->timers)) != NULL && timer->next < next)
+       next = timer->next;
+@@ -798,6 +803,33 @@
+     else
+     {
+       _papplRWUnlock(system);
++    }
++
++    if (system->idle_timeout)
++    {
++      bool busy;
++      _papplRWLockRead(system);
++      busy = system->num_clients > 0;
++      _papplRWUnlock(system);
++      if (!busy)
++      {
++        pthread_rwlock_rdlock(&system->printers_rwlock);
++        for (i = 0, count = cupsArrayGetCount(system->printers); i < count; i ++)
++        {
++          printer = (pappl_printer_t *)cupsArrayGetElement(system->printers, i);
++          if (papplPrinterGetNumberOfActiveJobs(printer) > 0)
++          {
++            busy = true;
++            break;
++          }
++        }
++        pthread_rwlock_unlock(&system->printers_rwlock);
++      }
++
++      if (busy)
++        idle_since = curtime.tv_sec;
++      else if (curtime.tv_sec - idle_since >= system->idle_timeout)
++        break;
+     }
+ 
+     // Run any timers...

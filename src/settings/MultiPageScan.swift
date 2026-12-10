@@ -152,7 +152,7 @@ final class MultiPageScanModel: ObservableObject {
             }.value
             pages.append(page)
             selection = page.id
-            feedback = "可换一页继续扫描，或导出 PDF。"
+            feedback = ""
         } catch {
             if (error as NSError).domain == "M1520D USB capture" {
                 fail("扫描失败。请检查 USB 连接、设备面板，以及是否有其他扫描任务正在使用设备。")

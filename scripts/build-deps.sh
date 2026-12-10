@@ -49,7 +49,7 @@ if [ ! -d "$DEPS/pappl" ]; then
 fi
 [ "$(git -C "$DEPS/pappl" rev-parse HEAD)" = '33e5c2fd340d4b65631e60df235ae744551df8d5' ]
 newest_first=
-for patch in pappl-listener.patch pappl-bonjour.patch pappl-raster.patch pappl-tone.patch pappl-spool-raster.patch pappl-custom-media.patch pappl-queue-recovery.patch pappl-impression-count.patch; do
+for patch in pappl-listener.patch pappl-bonjour.patch pappl-raster.patch pappl-tone.patch pappl-spool-raster.patch pappl-custom-media.patch pappl-queue-recovery.patch pappl-impression-count.patch pappl-activation.patch; do
     newest_first="$patch $newest_first"
 done
 # The patches are applied as an ordered series. Newer patches can change the

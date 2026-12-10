@@ -25,9 +25,17 @@ make scan
 
 ## 多页扫描
 
-`make deps` 和 `make settings` 会把 ARM64 采集程序装入 `build/M1520D-Settings.app`。打开工具栏中的「多页扫描」即可通过 USB 逐页采集。扫描图像放在当前会话的私有临时目录。应用根据左侧列表顺序按采集像素导出 PDF。逐页裁剪保存的是保留区域的实际纸面比例。退出时清理临时图像。
+`make deps` 和 `make settings` 会把 ARM64 采集程序装入 `build/M1520D-Settings.app`。打开工具栏中的「扫描」即可通过 USB 逐页采集。扫描图像放在当前会话的私有临时目录。应用根据左侧列表顺序按采集像素导出 PDF。逐页裁剪保存的是保留区域的实际纸面比例。退出时清理临时图像。
 
 模拟 USB 验证了 150 dpi 黑白文稿、300 dpi 灰度、600 dpi 彩色、页序调整、删除和混合分辨率导出。实机逐页采集了 150 和 300 dpi 灰度文稿，调换页序后导出为两页 PDF，并核对了每页保留的采集像素尺寸。
+
+## 按需驱动安装包
+
+`make settings-native` 在 `build/native/M1520D.app` 中封装 CUPS 打印滤镜和 ARM64 ICA 扫描模块。用 `./scripts/build-native-installer.sh M1520D.pkg` 构建安装包。包通过同一份收据登记 App 和指向其内部模块的系统扫描链接。滤镜、扫描模块及它使用的 USB 采集程序都随 App 移除。
+
+CUPS 滤镜已用系统栅格渲染、双面及两份打印数据验证。iPhone 通过系统的 Bonjour 注册发现了测试队列，并向 CUPS 提交作业正常出纸。发布期间打印代理处于退出状态。
+
+测试包以 USB 序列号关联打印队列和扫描入口。原厂扫描模块还在时，macOS 已通过新模块打开和关闭扫描会话，读到 75 至 1200 dpi。用不访问 USB 的模拟采集程序替换采集端后，macOS 的 ImageCaptureCore 已收到并保存 300 dpi 灰度和 600 dpi 彩色 PNG。实际 USB 采集通过原有路径验证。
 
 ## USB 协议
 

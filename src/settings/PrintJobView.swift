@@ -6,10 +6,14 @@ import UniformTypeIdentifiers
 @MainActor
 final class PrintWorkflowDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var incoming: URL?
+    let driverSession = DriverSession()
 
     func application(_ application: NSApplication, open urls: [URL]) {
         incoming = urls.first { $0.isFileURL && $0.pathExtension.lowercased() == "pdf" }
     }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
 }
 
 @MainActor
@@ -55,13 +59,23 @@ struct JobPaper: Hashable {
         JobPaper(title: "Executive", size: "Executive", automaticDuplex: false),
         JobPaper(title: "16K", size: "185x260mm", automaticDuplex: false),
     ]
+    private static let millimeters = [
+        CGSize(width: 210, height: 297), CGSize(width: 215.9, height: 279.4),
+        CGSize(width: 148, height: 210), CGSize(width: 105, height: 148),
+        CGSize(width: 182, height: 257), CGSize(width: 128, height: 182),
+        CGSize(width: 184.15, height: 266.7), CGSize(width: 185, height: 260),
+    ]
+
+    var dimensionsMM: CGSize? {
+        Self.sizes.firstIndex(of: self).map { Self.millimeters[$0] }
+    }
 
     static func forDocument(_ document: PDFDocument) -> JobPaper {
         guard let bounds = document.page(at: 0)?.bounds(for: .mediaBox) else { return sizes[0] }
         let dimensions = [bounds.width, bounds.height].sorted().map { $0 * 25.4 / 72 }
-        let known: [(CGFloat, CGFloat)] = [(210, 297), (215.9, 279.4), (148, 210), (105, 148),
-                                           (182, 257), (128, 182), (184.15, 266.7), (185, 260)]
-        if let index = known.firstIndex(where: { abs($0.0 - dimensions[0]) < 0.6 && abs($0.1 - dimensions[1]) < 0.6 }) {
+        if let index = millimeters.firstIndex(where: {
+            abs($0.width - dimensions[0]) < 0.6 && abs($0.height - dimensions[1]) < 0.6
+        }) {
             return sizes[index]
         }
         let width = dimensions[0], height = dimensions[1]
@@ -71,6 +85,15 @@ struct JobPaper: Hashable {
                             size: "Custom." + size + "mm", automaticDuplex: false)
         }
         return sizes[0]
+    }
+}
+
+enum NativePrintQueue {
+    static let name = "Lenovo_M1520D_Native"
+
+    static func isConfigured() async throws -> Bool {
+        let route = try await runSettingsCommand(URL(fileURLWithPath: "/usr/bin/lpstat"), arguments: ["-v", name])
+        return route.hasSuffix("ipp://127.0.0.1:18631/ipp/print") || route.contains("usb://Lenovo/M1520D?serial=")
     }
 }
 
@@ -159,9 +182,7 @@ final class PrintJobModel: ObservableObject {
             title.append(character)
         }
         do {
-            let queue = "Lenovo_M1520D_Native"
-            let route = try await runSettingsCommand(URL(fileURLWithPath: "/usr/bin/lpstat"), arguments: ["-v", queue])
-            guard route.hasSuffix("ipp://127.0.0.1:18631/ipp/print") else {
+            guard try await NativePrintQueue.isConfigured() else {
                 message = "找不到本机 M1520D 打印队列。请检查驱动安装。"
                 return
             }
@@ -190,7 +211,7 @@ final class PrintJobModel: ObservableObject {
                 }
             }
             let reply = try await runSettingsCommand(URL(fileURLWithPath: "/usr/bin/lp"), arguments: [
-                "-d", queue, "-t", title + suffix, "-n", String(copies),
+                "-d", NativePrintQueue.name, "-t", title + suffix, "-n", String(copies),
                 "-o", "media=\(paper.size)", "-o", "MediaType=\(stock)", "-o", "print-quality=\(quality)",
                 "-o", "sides=\(effectiveSides)", submittedFile.path,
             ])
@@ -227,7 +248,9 @@ struct PrintJobView: View {
     var body: some View {
         VStack(spacing: 0) {
             HSplitView {
-                documentPreview.frame(minWidth: 280, idealWidth: 390, maxWidth: .infinity)
+                documentPreview
+                    .frame(minWidth: 280, idealWidth: 390, maxWidth: .infinity)
+                    .background(Color(nsColor: .underPageBackgroundColor))
                 printOptions.frame(minWidth: 410, idealWidth: 466, maxWidth: .infinity)
             }
             Divider()
@@ -245,55 +268,58 @@ struct PrintJobView: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.file == nil || model.busy)
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(.bar)
         }
         .frame(minWidth: 710, minHeight: 490)
         .onChange(of: model.canDuplex) { if !model.canDuplex { model.sides = "one-sided" } }
     }
 
-    private var documentPreview: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(model.file?.lastPathComponent ?? "尚未选择 PDF")
-                        .font(.headline)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if let document = model.previewDocument {
+    @ViewBuilder private var documentPreview: some View {
+        if let document = model.previewDocument, let file = model.file {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(file.lastPathComponent)
+                            .font(.headline)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(file.lastPathComponent)
                         Text("\(document.pageCount) 页")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
+                    Spacer()
+                    Button("更换 PDF…") { model.choosePDF() }
+                        .disabled(model.busy)
                 }
-                Spacer()
-                Button("选择 PDF…") { model.choosePDF() }
-                    .disabled(model.busy)
-            }
-            .padding(14)
+                .padding(14)
+                .background(.bar)
 
-            Divider()
-            if let document = model.previewDocument {
+                Divider()
                 PrintPDFPreview(document: document)
                     .id(ObjectIdentifier(document))
-            } else {
-                ContentUnavailableView("PDF 预览", systemImage: "doc")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        } else {
+            ContentUnavailableView {
+                Label("选择要打印的文稿", systemImage: "doc")
+            } actions: {
+                Button("选择 PDF…") { model.choosePDF() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.busy)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
     private var printOptions: some View {
         Form {
-            Section {
+            Section("打印选项") {
                 LabeledContent("打印机", value: "Lenovo M1520D (Native)")
-                LabeledContent("份数") {
-                    Stepper(value: $model.copies, in: 1...99) {
-                        Text(model.copies.formatted())
-                            .monospacedDigit()
-                            .accessibilityLabel("份数")
-                            .accessibilityValue(model.copies.formatted())
-                    }
-                    .fixedSize()
+                CopiesStepper(copies: $model.copies)
+                Picker("纸张大小", selection: $model.paper) {
+                    ForEach(model.papers, id: \.self) { Text($0.title).tag($0) }
                 }
                 Picker("双面", selection: $model.sides) {
                     Text("单面").tag("one-sided")
@@ -302,16 +328,13 @@ struct PrintJobView: View {
                 }
                 .disabled(!model.canDuplex)
                 .help("自动双面适用于 A4 或 Letter 的普通纸和再生纸。")
-                Picker("纸张大小", selection: $model.paper) {
-                    ForEach(model.papers, id: \.self) { Text($0.title).tag($0) }
-                }
                 Picker("打印质量", selection: $model.quality) {
                     Text("草稿").tag(3)
                     Text("普通").tag(4)
                     Text("高").tag(5)
                 }
             }
-            Section {
+            Section("更多设置") {
                 DisclosureGroup("介质与省粉") {
                     Picker("纸张类型", selection: $model.stock) {
                         Text("普通纸").tag("Stationery")
@@ -338,12 +361,29 @@ struct PrintJobView: View {
             }
         }
         .formStyle(.grouped)
+        .disclosureGroupStyle(SettingsDisclosureStyle())
         .disabled(model.busy)
     }
 
     private func overridePicker(_ label: String, selection: Binding<JobOverride>) -> some View {
         Picker(label, selection: selection) {
             ForEach(JobOverride.allCases, id: \.self) { Text($0.label).tag($0) }
+        }
+    }
+}
+
+struct CopiesStepper: View {
+    @Binding var copies: Int
+
+    var body: some View {
+        LabeledContent("份数") {
+            HStack(spacing: 8) {
+                Text(copies.formatted()).monospacedDigit().accessibilityHidden(true)
+                Stepper("份数", value: $copies, in: 1...99)
+                    .labelsHidden()
+                    .accessibilityValue(copies.formatted())
+            }
+            .fixedSize()
         }
     }
 }

@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 UID_NUMBER=$(id -u)
 LABEL=io.github.m1520d.printer
 QUEUE=Lenovo_M1520D_Native
@@ -21,6 +21,314 @@ SCAN_LOG="$DATA/scanner.log"
 SCAN_UUID=942ea7fe-284b-4c12-ad32-655e5a8924d1
 SCAN_APP="/System/Library/Image Capture/Devices/AirScanScanner.app"
 PDF_WORKFLOW="$HOME/Library/PDF Services/M1520D 本次打印.app"
+SESSION_MODE="$DATA/session-mode"
+PRINT_UUID="$DATA/printer-uuid"
+SCAN_PORT=18632
+AIRPRINT_PORT=18634
+USB_AIRPRINT_LABEL=io.github.m1520d.cups.airprint
+USB_AIRPRINT_SERVICE="system/$USB_AIRPRINT_LABEL"
+USB_AIRPRINT_PLIST="/Library/LaunchDaemons/$USB_AIRPRINT_LABEL.plist"
+LENOVO_DEVICE_ICON='/Library/Printers/Lenovo/Icons/Lenovo CMFP.icns'
+
+stop_login_services() {
+    for service in "$SERVICE" "$SCAN_SERVICE"; do
+        if launchctl print "$service" >/dev/null 2>&1; then
+            launchctl bootout "$service" || return 1
+        fi
+    done
+    rm -f "$PLIST" "$SCAN_PLIST"
+}
+
+write_socket() {
+    plutil -insert "$2" -dictionary "$1"
+    plutil -insert "$2.SockNodeName" -string "$3" "$1"
+    plutil -insert "$2.SockServiceName" -string "$4" "$1"
+    plutil -insert "$2.SockFamily" -string IPv4 "$1"
+    plutil -insert "$2.SockType" -string stream "$1"
+    plutil -insert "$2.SockProtocol" -string TCP "$1"
+}
+
+bonjour_txt() {
+    for entry; do
+        printf "\\$(printf '%03o' "${#entry}")"
+        printf '%s' "$entry"
+    done | /usr/bin/base64 | tr -d '\n'
+}
+
+write_bonjour_event() (
+    plist=$1
+    kind=$2
+    case "$kind" in
+        scan)
+            name='Lenovo M1520D Native Scanner'
+            type='_uscan._tcp.'
+            endpoint_port=$SCAN_PORT
+            interface=4294967295
+            host='<key>Host</key><string>localhost.</string>'
+            txt=$(bonjour_txt 'txtvers=1' 'vers=2.63' 'rs=eSCL' "ty=$name" "UUID=$SCAN_UUID" \
+                'pdl=image/jpeg,image/png' 'cs=color,grayscale,binary' 'is=platen' 'duplex=F')
+            ;;
+        airprint)
+            name='Lenovo M1520D (AirPrint)'
+            type='_ipp._tcp,_universal,_print'
+            endpoint_port=$AIRPRINT_PORT
+            interface=0
+            host=
+            uuid=$(cat "$PRINT_UUID")
+            txt=$(bonjour_txt 'txtvers=1' 'qtotal=1' 'rp=ipp/print' 'ty=Lenovo M1520D' \
+                'product=(Lenovo M1520D)' "UUID=$uuid" 'pdl=image/urf,image/pwg-raster' \
+                'URF=V1.5,W8,PQ3-4-5,DM1,FN3,IS0-1,MT1,OB10,RS600-1200' \
+                'Color=F' 'Duplex=T' 'Fax=F' 'Scan=F' 'kind=document')
+            ;;
+        cups-airprint)
+            name='Lenovo M1520D (AirPrint)'
+            type='_ipp._tcp,_universal,_print'
+            endpoint_port=631
+            interface=0
+            host=
+            uuid=$3
+            txt=$(bonjour_txt 'txtvers=1' 'qtotal=1' "rp=printers/$QUEUE" 'ty=Lenovo M1520D' \
+                'product=(Lenovo M1520D)' "UUID=$uuid" 'pdl=application/pdf,image/urf,image/pwg-raster' \
+                'URF=V1.5,W8,PQ3-4-5,DM1,FN3,IS0-1,MT1,OB10,RS600-1200' \
+                'Color=F' 'Duplex=T' 'Copies=T' 'Scan=F' 'kind=document')
+            ;;
+    esac
+    plutil -insert LaunchEvents -xml "<dict><key>com.apple.bonjour.registration</key><dict>
+<key>m1520d-$kind</key><dict>
+<key>Name</key><string>$name</string>
+<key>RegistrationType</key><string>$type</string>
+<key>Domain</key><string>local.</string>
+$host
+<key>Port</key><integer>$endpoint_port</integer>
+<key>InterfaceIndex</key><integer>$interface</integer>
+<key>TXTRecord</key><data>$txt</data>
+</dict></dict></dict>" "$plist"
+)
+
+set_usb_airprint() (
+    uses_usb_queue
+    bundle=$(dirname "$ROOT")
+    [ "$bundle" = /Applications/M1520D.app ]
+    if [ "$UID_NUMBER" -ne 0 ]; then
+        /usr/bin/osascript - "$0" "$1" <<'APPLESCRIPT'
+on run argv
+    do shell script ("/bin/sh " & quoted form of (item 1 of argv) & " session-mode " & quoted form of (item 2 of argv)) with administrator privileges
+end run
+APPLESCRIPT
+        exit $?
+    fi
+    case "$1" in
+        serve)
+            /usr/sbin/lpadmin -p "$QUEUE" -o printer-is-shared=false
+            if launchctl print "$USB_AIRPRINT_SERVICE" >/dev/null 2>&1; then
+                launchctl bootout "$USB_AIRPRINT_SERVICE"
+            fi
+            rm -f "$USB_AIRPRINT_PLIST"
+            exit 0
+            ;;
+        airprint) ;;
+        *) exit 2 ;;
+    esac
+    if ! /usr/sbin/cupsctl | grep -Fxq '_share_printers=1'; then
+        echo '请先在「系统设置 → 通用 → 共享」开启打印机共享。' >&2
+        exit 1
+    fi
+    if launchctl print "$USB_AIRPRINT_SERVICE" >/dev/null 2>&1; then
+        /usr/sbin/lpadmin -p "$QUEUE" -o printer-is-shared=true
+        exit 0
+    fi
+    [ ! -e "$USB_AIRPRINT_PLIST" ] && [ ! -L "$USB_AIRPRINT_PLIST" ] || {
+        echo '请先关闭旧的 AirPrint 注册，再重新开启。' >&2
+        exit 1
+    }
+    queue_url="ipp://127.0.0.1:631/printers/$QUEUE"
+    uuid=$(/usr/bin/ipptool -tv -T 3 "$queue_url" /usr/share/cups/ipptool/get-printer-attributes.test |
+        sed -n 's/^.*printer-uuid (uri) = urn:uuid:\([0-9A-Fa-f-]*\)$/\1/p')
+    [ "${#uuid}" -eq 36 ]
+    staging=$(mktemp "$USB_AIRPRINT_PLIST.XXXXXX")
+    trap 'rm -f "$staging"' EXIT
+    trap 'exit 1' HUP INT TERM
+    plutil -create xml1 "$staging"
+    plutil -insert Label -string "$USB_AIRPRINT_LABEL" "$staging"
+    plutil -insert ProgramArguments -array "$staging"
+    clean='set -eu
+if [ -d /Applications/M1520D.app ]; then exit 0; fi
+marker=/var/run/io.github.m1520d.settings.installing
+if [ -e "$marker" ] && [ -n "$(/usr/bin/find "$marker" -mmin -10 -print)" ]; then exit 0; fi
+ppd="/etc/cups/ppd/$1.ppd"
+if /usr/bin/lpstat -v "$1" 2>/dev/null | /usr/bin/grep -Fq "usb://Lenovo/M1520D?serial="; then
+    if /usr/bin/grep -Fq /Applications/M1520D.app/Contents/Helpers/m1520d-cups-filter "$ppd"; then
+        /usr/sbin/lpadmin -x "$1"
+    fi
+fi
+link="/Library/Image Capture/Devices/io.github.m1520d.settings.ica.app"
+if [ -L "$link" ] && [ "$(/usr/bin/readlink "$link")" = /Applications/M1520D.app/Contents/PlugIns/M1520D-Scanner.app ]; then
+    /bin/rm "$link"
+fi
+/bin/rm -f "$2"
+/bin/launchctl bootout "$3"'
+    index=0
+    for argument in /bin/sh -c "$clean" m1520d-airprint "$QUEUE" "$USB_AIRPRINT_PLIST" "$USB_AIRPRINT_SERVICE"; do
+        plutil -insert "ProgramArguments.$index" -string "$argument" "$staging"
+        index=$((index + 1))
+    done
+    plutil -insert KeepAlive -xml '<dict><key>PathState</key><dict><key>/Applications/M1520D.app</key><false/></dict></dict>' "$staging"
+    write_bonjour_event "$staging" cups-airprint "$uuid"
+    chmod 644 "$staging"
+    chown root:wheel "$staging"
+    mv -f "$staging" "$USB_AIRPRINT_PLIST"
+    if ! launchctl bootstrap system "$USB_AIRPRINT_PLIST" ||
+        ! /usr/sbin/lpadmin -p "$QUEUE" -o printer-is-shared=true; then
+        launchctl bootout "$USB_AIRPRINT_SERVICE" 2>/dev/null || true
+        rm -f "$USB_AIRPRINT_PLIST"
+        exit 1
+    fi
+)
+
+install_activated_service() (
+    destination=$1
+    label=$2
+    endpoint_port=$3
+    output_log=$4
+    mode=$5
+    shift 5
+    bundle=$(dirname "$(dirname "$(dirname "$1")")")
+    mkdir -p "$(dirname "$destination")"
+    staging=$(mktemp "$destination.XXXXXX")
+    trap 'rm -f "$staging"' EXIT
+    plutil -create xml1 "$staging"
+    plutil -insert Label -string "$label" "$staging"
+    plutil -insert ProgramArguments -array "$staging"
+    activation='
+plist=$1
+label=$2
+bundle=$3
+workflow=$4
+shift 4
+if [ -x "$1" ]; then exec "$@"; fi
+rm -f "$plist"
+if [ -L "$workflow" ] && [ "$(readlink "$workflow")" = "$bundle" ]; then
+    rm -f "$workflow"
+fi
+/bin/launchctl bootout "gui/$(id -u)/$label"
+'
+    index=0
+    for argument in /bin/sh -c "$activation" m1520d-activate "$destination" "$label" "$bundle" "$PDF_WORKFLOW" "$@"; do
+        plutil -insert "ProgramArguments.$index" -string "$argument" "$staging"
+        index=$((index + 1))
+    done
+    # Wake the cleanup command if Finder removes the app, without running a driver while idle.
+    bundle_xml=$(printf '%s' "$bundle" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+    plutil -insert KeepAlive -xml "<dict><key>PathState</key><dict><key>$bundle_xml</key><false/></dict></dict>" "$staging"
+    plutil -insert Sockets -dictionary "$staging"
+    write_socket "$staging" Sockets.Listener 127.0.0.1 "$endpoint_port"
+    case "$mode" in
+        airprint)
+            write_socket "$staging" Sockets.AirPrint 0.0.0.0 "$AIRPRINT_PORT"
+            write_bonjour_event "$staging" airprint
+            ;;
+        scan)
+            write_bonjour_event "$staging" scan
+            ;;
+    esac
+    plutil -insert StandardOutPath -string "$output_log" "$staging"
+    plutil -insert StandardErrorPath -string "$output_log" "$staging"
+    mv -f "$staging" "$destination"
+    launchctl bootstrap "gui/$UID_NUMBER" "$destination"
+)
+
+set_airprint_mode() (
+    mode=$1
+    current_mode=$(cat "$SESSION_MODE")
+    [ "$mode" != "$current_mode" ] || exit 0
+    executable="$ROOT/Helpers/m1520d-printer"
+    test -x "$executable"
+    [ "$(/usr/bin/lpstat -W not-completed -o "$QUEUE")" = "" ] || {
+        echo '请等当前打印完成后，再改变 AirPrint 设置。' >&2
+        exit 1
+    }
+    backup=$(mktemp)
+    cp "$PLIST" "$backup"
+    restore() {
+        if [ -f "$backup" ]; then
+            launchctl bootout "$SERVICE" 2>/dev/null || true
+            mv -f "$backup" "$PLIST"
+            launchctl bootstrap "gui/$UID_NUMBER" "$PLIST" || true
+        fi
+    }
+    trap restore EXIT
+    trap 'exit 1' HUP INT TERM
+    launchctl bootout "$SERVICE"
+    install_activated_service "$PLIST" "$LABEL" "$PORT" "$DATA/service.log" "$mode" \
+        "$executable" activate "$SPOOL" "$PORT"
+    (save_print_settings "$SESSION_MODE" "$mode")
+    rm -f "$backup"
+)
+
+install_visible_app() (
+    source_app="$ROOT/M1520D-Settings.app"
+    if [ ! -d "$source_app" ]; then source_app="$ROOT/build/M1520D-Settings.app"; fi
+    test -d "$source_app"
+    app_dir=/Applications
+    if [ ! -w "$app_dir" ]; then app_dir="$HOME/Applications"; fi
+    mkdir -p "$app_dir"
+    target_app="$app_dir/M1520D.app"
+    if [ -e "$target_app" ] || [ -L "$target_app" ]; then
+        if [ -L "$target_app" ] ||
+            [ "$(plutil -extract CFBundleIdentifier raw "$target_app/Contents/Info.plist" 2>/dev/null)" != io.github.m1520d.settings ]; then
+            echo "An unrelated application already uses $target_app." >&2
+            exit 1
+        fi
+    fi
+    stage=$(mktemp -d "$app_dir/.m1520d.XXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    trap 'exit 1' HUP INT TERM
+    /usr/bin/ditto "$source_app" "$stage/next.app"
+    app_info="$stage/next.app/Contents/Info.plist"
+    plutil -replace CFBundleDisplayName -string M1520D "$app_info"
+    plutil -replace CFBundleName -string M1520D "$app_info"
+    if [ -r "$LENOVO_DEVICE_ICON" ]; then
+        install -m 644 "$LENOVO_DEVICE_ICON" "$stage/next.app/Contents/Resources/M1520D.icns"
+        plutil -insert CFBundleIconFile -string M1520D.icns "$app_info"
+    fi
+    /usr/bin/codesign --force --sign - "$stage/next.app"
+    /usr/bin/codesign --verify --deep --strict "$stage/next.app"
+    if [ -d "$target_app" ]; then mv "$target_app" "$stage/previous.app"; fi
+    if ! mv "$stage/next.app" "$target_app"; then
+        if [ -d "$stage/previous.app" ]; then mv "$stage/previous.app" "$target_app"; fi
+        exit 1
+    fi
+    printf '%s\n' "$target_app"
+)
+
+owns_pdf_app_link() {
+    [ -L "$PDF_WORKFLOW" ] || return 1
+    case "$(readlink "$PDF_WORKFLOW")" in
+        /Applications/M1520D.app|"$HOME/Applications/M1520D.app") return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+install_pdf_app_link() (
+    if { [ -e "$PDF_WORKFLOW" ] || [ -L "$PDF_WORKFLOW" ]; } &&
+        ! owns_pdf_app_link && ! owns_pdf_workflow; then
+        echo "An unrelated PDF workflow already uses $PDF_WORKFLOW." >&2
+        exit 1
+    fi
+    mkdir -p "$(dirname "$PDF_WORKFLOW")"
+    stage=$(mktemp -d "$(dirname "$PDF_WORKFLOW")/.m1520d.XXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    ln -s "$1" "$stage/M1520D.app"
+    if [ -e "$PDF_WORKFLOW" ] || [ -L "$PDF_WORKFLOW" ]; then
+        mv "$PDF_WORKFLOW" "$stage/previous"
+    fi
+    if ! mv "$stage/M1520D.app" "$PDF_WORKFLOW"; then
+        if [ -e "$stage/previous" ] || [ -L "$stage/previous" ]; then
+            mv "$stage/previous" "$PDF_WORKFLOW"
+        fi
+        exit 1
+    fi
+)
 
 owns_pdf_workflow() {
     [ ! -L "$PDF_WORKFLOW" ] &&
@@ -101,7 +409,7 @@ install_scanner() (
     fi
     for attempt in 1 2 3 4 5; do
         if launchctl print "$SCAN_SERVICE" >/dev/null 2>&1 && scanner_ready; then
-            configure_queue_scanner attach
+            configure_queue_metadata attach
             echo 'Scanner login service is running. Open it from Printers & Scanners or Image Capture.'
             exit 0
         fi
@@ -132,32 +440,59 @@ owns_queue() {
     esac
 }
 
-configure_queue_scanner() (
+uses_usb_queue() {
+    route=$(/usr/bin/lpstat -v "$QUEUE" 2>/dev/null) || return 1
+    case "$route" in
+        *'usb://Lenovo/M1520D?serial='*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+update_usb_queue_defaults() {
+    if uses_usb_queue; then /usr/sbin/lpadmin -p "$QUEUE" "$@"; fi
+}
+
+configure_queue_metadata() (
     owns_queue || exit 0
     ppd="/etc/cups/ppd/$QUEUE.ppd"
     uuid=$(printf '%s' "$SCAN_UUID" | tr '[:lower:]' '[:upper:]')
-    if [ "$1" = detach ]; then
-        grep -Fqx "*APScannerUUID: \"$uuid\"" "$ppd" 2>/dev/null || exit 0
-    elif [ ! -r "$ppd" ] || [ ! -d "$SCAN_APP" ]; then
-        echo 'The print queue or the macOS AirScan module is unavailable. You can scan in Image Capture.' >&2
-        exit 1
-    fi
+    case "$1" in
+        icon)
+            [ -r "$LENOVO_DEVICE_ICON" ] && [ -r "$ppd" ] || exit 0
+            ;;
+        detach)
+            grep -Fqx "*APScannerUUID: \"$uuid\"" "$ppd" 2>/dev/null || exit 0
+            ;;
+        attach)
+            if [ ! -r "$ppd" ] || [ ! -d "$SCAN_APP" ]; then
+                echo 'The print queue or the macOS AirScan module is unavailable. You can scan in Image Capture.' >&2
+                exit 1
+            fi
+            if grep -Fqx "*APScannerUUID: \"$uuid\"" "$ppd" &&
+                grep -Fqx '*APICADriver: True' "$ppd" &&
+                grep -Fqx "*APScannerModulePath: \"$SCAN_APP\"" "$ppd"; then
+                exit 0
+            fi
+            ;;
+    esac
 
-    # Keep CUPS-generated print capabilities and add the same scan metadata as macOS AirPrint setup.
+    # Keep the existing print settings and change only the requested macOS metadata.
     staging=$(mktemp -d)
     trap 'rm -rf "$staging"' EXIT
     trap 'exit 1' HUP INT TERM
     configured="$staging/m1520d.ppd"
-    if [ "$1" = attach ] &&
-        grep -Fqx "*APScannerUUID: \"$uuid\"" "$ppd" &&
-        grep -Fqx '*APICADriver: True' "$ppd" &&
-        grep -Fqx "*APScannerModulePath: \"$SCAN_APP\"" "$ppd"; then
-        exit 0
-    fi
-    sed '/^\*APScannerUUID:/d; /^\*APICADriver:/d; /^\*APScannerModulePath:/d' "$ppd" > "$configured"
-    if [ "$1" = attach ]; then
-        printf '*APScannerUUID: "%s"\n*APICADriver: True\n*APScannerModulePath: "%s"\n' \
-            "$uuid" "$SCAN_APP" >> "$configured"
+    if [ "$1" = icon ]; then
+        if grep -Fqx "*APPrinterIconPath: \"$LENOVO_DEVICE_ICON\"" "$ppd"; then
+            exit 0
+        fi
+        sed '/^\*APPrinterIconPath:/d' "$ppd" > "$configured"
+        printf '*APPrinterIconPath: "%s"\n' "$LENOVO_DEVICE_ICON" >> "$configured"
+    else
+        sed '/^\*APScannerUUID:/d; /^\*APICADriver:/d; /^\*APScannerModulePath:/d' "$ppd" > "$configured"
+        if [ "$1" = attach ]; then
+            printf '*APScannerUUID: "%s"\n*APICADriver: True\n*APScannerModulePath: "%s"\n' \
+                "$uuid" "$SCAN_APP" >> "$configured"
+        fi
     fi
     owns_queue && /usr/sbin/lpadmin -p "$QUEUE" -P "$configured"
 )
@@ -174,6 +509,85 @@ save_print_settings() {
 }
 
 case "${1:-install}" in
+native-migrate)
+    uses_usb_queue
+    native_app=$(dirname "$ROOT")
+    [ "$native_app" = /Applications/M1520D.app ]
+    set -- $(/bin/sh "$0" tone)
+    /bin/sh "$0" tone "$@"
+    set -- $(/bin/sh "$0" pages)
+    /bin/sh "$0" pages "$@"
+    /bin/sh "$0" toner "$(/bin/sh "$0" toner)"
+    install_pdf_app_link "$native_app"
+    if ! stop_login_services; then
+        for label in "$LABEL" "$SCAN_LABEL"; do
+            previous="$HOME/Library/LaunchAgents/$label.plist"
+            if [ -f "$previous" ] && ! launchctl print "gui/$UID_NUMBER/$label" >/dev/null 2>&1; then
+                launchctl bootstrap "gui/$UID_NUMBER" "$previous" || true
+            fi
+        done
+        exit 1
+    fi
+    rm -f "$SESSION_MODE" "$PRINT_UUID"
+    ;;
+install-session)
+    mode=serve
+    case "${2:-}" in
+        '') ;;
+        --airprint) mode=airprint ;;
+        *) echo "Usage: $0 install-session [--airprint]" >&2; exit 2 ;;
+    esac
+    [ "$#" -le 2 ] || exit 2
+    trap 'stop_login_services' EXIT
+    trap 'exit 1' HUP INT TERM
+    M1520D_SESSION_INSTALL=yes /bin/sh "$0" install
+    printer_uuid=$(/usr/bin/ipptool -tv -T 3 "$URI" /usr/share/cups/ipptool/get-printer-attributes.test |
+        sed -n 's/^.*printer-uuid (uri) = urn:uuid:\([0-9A-Fa-f-]*\)$/\1/p')
+    [ "${#printer_uuid}" -eq 36 ]
+    (save_print_settings "$PRINT_UUID" "$printer_uuid")
+    stop_login_services
+    trap - EXIT HUP INT TERM
+    installed_app=$(install_visible_app)
+    install_pdf_app_link "$installed_app"
+    install_activated_service "$PLIST" "$LABEL" "$PORT" "$DATA/service.log" "$mode" \
+        "$installed_app/Contents/Helpers/m1520d-printer" activate "$SPOOL" "$PORT"
+    install_activated_service "$SCAN_PLIST" "$SCAN_LABEL" "$SCAN_PORT" "$SCAN_LOG" scan \
+        "$installed_app/Contents/Helpers/m1520d-scan-service" activate
+    (save_print_settings "$SESSION_MODE" "$mode")
+    rm -f "$DATA/m1520d-printer" "$SCAN_DATA/m1520d-capture" "$SCAN_DATA/m1520d-scan-service"
+    printf 'M1520D_APP_PATH=%s\n' "$installed_app"
+    ;;
+session-mode)
+    if uses_usb_queue; then
+        case "$#" in
+            1)
+                if launchctl print "$USB_AIRPRINT_SERVICE" >/dev/null 2>&1 &&
+                    /usr/bin/lpoptions -p "$QUEUE" | tr ' ' '\n' | grep -Fxq printer-is-shared=true; then
+                    printf '%s\n' airprint
+                else
+                    printf '%s\n' serve
+                fi
+                ;;
+            2) set_usb_airprint "$2" ;;
+            *) exit 2 ;;
+        esac
+        exit 0
+    fi
+    test -f "$SESSION_MODE"
+    if [ "$#" -eq 1 ]; then
+        cat "$SESSION_MODE"
+    else
+        [ "$#" -eq 2 ] && { [ "$2" = serve ] || [ "$2" = airprint ]; }
+        set_airprint_mode "$2"
+    fi
+    ;;
+session-ready)
+    /usr/bin/ipptool -q -T 2 "$URI" /usr/share/cups/ipptool/get-printer-attributes.test >/dev/null 2>&1
+    scanner_ready
+    ;;
+session-scanner-ready)
+    scanner_ready
+    ;;
 install)
     mode=serve
     case "${2:-}" in
@@ -243,17 +657,20 @@ install)
         exit 1
     fi
     /usr/bin/lpstat -v "$QUEUE"
+    configure_queue_metadata icon
     if [ "$mode" = airprint ]; then
         echo 'AirPrint sharing enabled. Look for Lenovo M1520D (AirPrint) on the same local network.'
     fi
-    if [ -d "$ROOT/M1520D-Settings.app" ] || [ -d "$ROOT/build/M1520D-Settings.app" ]; then
+    if [ "${M1520D_SESSION_INSTALL:-}" != yes ] &&
+        { [ -d "$ROOT/M1520D-Settings.app" ] || [ -d "$ROOT/build/M1520D-Settings.app" ]; }; then
         install_pdf_workflow
     fi
     if [ -x "$ROOT/build/m1520d-scan-service" ] && [ -x "$ROOT/build/m1520d-capture" ]; then
         install_scanner
     elif launchctl print "$SCAN_SERVICE" >/dev/null 2>&1 && scanner_ready; then
-        configure_queue_scanner attach
+        configure_queue_metadata attach
     fi
+    rm -f "$SESSION_MODE"
     ;;
 scan-install)
     install_scanner
@@ -270,7 +687,7 @@ scan-status)
     fi
     ;;
 scan-uninstall)
-    configure_queue_scanner detach
+    configure_queue_metadata detach
     uninstall_scanner
     echo 'Removed the scanner login service.'
     ;;
@@ -281,8 +698,9 @@ uninstall)
     if launchctl print "$SERVICE" >/dev/null 2>&1; then
         launchctl bootout "$SERVICE"
     fi
-    rm -f "$PLIST" "$DATA/m1520d-printer" "$DATA/m1520d-printer.new"
+    rm -f "$PLIST" "$SESSION_MODE" "$PRINT_UUID" "$DATA/m1520d-printer" "$DATA/m1520d-printer.new"
     uninstall_scanner
+    if owns_pdf_app_link; then rm -f "$PDF_WORKFLOW"; fi
     if owns_pdf_workflow; then rm -rf "$PDF_WORKFLOW"; fi
     echo 'Removed the native printer and scanner services and the print queue.'
     ;;
@@ -321,6 +739,7 @@ tone)
             *) echo 'Each density must be an integer between -3 and 3.' >&2; exit 2 ;;
         esac
     done
+    update_usb_queue_defaults -o "m1520d-tone-default=$2:$3:$4:$5"
     save_print_settings "$TONE" "$2" "$3" "$4" "$5"
     echo 'Tone settings saved for new print jobs.'
     ;;
@@ -341,6 +760,7 @@ pages)
         off|on) ;;
         *) echo 'Skip blank pages must be off or on.' >&2; exit 2 ;;
     esac
+    update_usb_queue_defaults -o "m1520d-rotation-default=$2" -o "m1520d-skip-blank-default=$3"
     save_print_settings "$PAGES" "$2" "$3"
     echo 'Page settings saved for new print jobs.'
     ;;
@@ -357,8 +777,9 @@ toner)
         auto|on|off) ;;
         *) echo 'Toner saving must be auto, on, or off.' >&2; exit 2 ;;
     esac
+    update_usb_queue_defaults -o "m1520d-toner-default=$2"
     save_print_settings "$TONER_SAVE" "$2"
     echo 'Toner saving mode saved for new print jobs.'
     ;;
-*) echo "Usage: $0 [install [--airprint]|status|scan-install|scan-status|scan-uninstall|pdf-workflow-install|tone|pages|toner|uninstall]" >&2; exit 2 ;;
+*) echo "Usage: $0 [install [--airprint]|install-session [--airprint]|status|scan-install|scan-status|scan-uninstall|pdf-workflow-install|tone|pages|toner|uninstall]" >&2; exit 2 ;;
 esac

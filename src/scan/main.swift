@@ -113,6 +113,14 @@ private final class ScanService {
 
     init(binary: URL) { self.binary = binary }
 
+    var hasPendingWork: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return busy || jobs.values.contains {
+            $0.image != nil && !$0.delivered && Date().timeIntervalSince($0.time) < 180
+        }
+    }
+
     func respond(_ request: HTTPRequest) -> HTTPResponse {
         // XML content types are required so a browser's cross-origin form posts cannot trigger a scan.
         guard request.headers["origin"] == nil else { return .empty(400) }
@@ -199,6 +207,11 @@ guard FileManager.default.isExecutableFile(atPath: tool.path) else {
     exit(1)
 }
 private let service = ScanService(binary: tool)
+if CommandLine.arguments.dropFirst() == ["activate"] {
+    let activated = try ActivatedHTTPServer(port: port, handler: service.respond) { service.hasPendingWork }
+    activated.start()
+    dispatchMain()
+}
 let server = try HTTPServer(port: port, handler: service.respond)
 server.start()
 let dns = try advertise()

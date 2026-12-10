@@ -29,18 +29,24 @@ struct MultiPageScanView: View {
             Divider()
             HStack(spacing: 10) {
                 if model.busy { ProgressView().controlSize(.small) }
-                Text("\(model.pages.count) 页")
-                    .monospacedDigit()
-                Text(model.feedback)
-                    .foregroundStyle(model.hasError ? Color.red : Color.secondary)
-                    .accessibilityAddTraits(.updatesFrequently)
+                if !model.feedback.isEmpty {
+                    Text(model.feedback)
+                        .font(.subheadline)
+                        .foregroundStyle(model.hasError ? Color.red : Color.secondary)
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
                 Spacer()
                 Button("导出 PDF…", action: chooseDestination)
                     .disabled(model.busy || model.pages.isEmpty)
+                Button(model.pages.isEmpty ? "扫描一页" : "扫描下一页") {
+                    Task { await model.scan() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.busy)
             }
-            .font(.subheadline)
             .padding(.horizontal, 16)
-            .padding(.vertical, 11)
+            .padding(.vertical, 12)
+            .background(.bar)
         }
         .frame(minWidth: 680, minHeight: 450)
         .onChange(of: model.selection) {
@@ -68,16 +74,26 @@ struct MultiPageScanView: View {
                     .fixedSize()
             }
             Spacer()
-            Button("扫描一页") { Task { await model.scan() } }
-                .buttonStyle(.borderedProminent)
         }
         .disabled(model.busy)
         .padding(.horizontal, 16)
-        .padding(.vertical, 11)
+        .padding(.vertical, 10)
+        .background(.bar)
     }
 
     private var pageList: some View {
         VStack(spacing: 0) {
+            HStack {
+                Text("已扫描")
+                    .fontWeight(.semibold)
+                Spacer()
+                Text("\(model.pages.count) 页").monospacedDigit()
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
             List(selection: $model.selection) {
                 ForEach(Array(model.pages.enumerated()), id: \.element.id) { index, page in
                     HStack(spacing: 12) {
@@ -130,14 +146,16 @@ struct MultiPageScanView: View {
             let page = model.pages[index]
             VStack(spacing: 0) {
                 HStack {
+                    Text(model.cropping ? "拖选要保留的区域" : "第 \(index + 1) 页")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
                     Button(model.cropping ? "取消裁剪" : "裁剪…") {
                         model.cropping.toggle()
                         model.cropDraft = nil
                     }
                     Button("恢复整页") { model.clearCrop() }
                         .disabled(page.crop == nil)
-                    Spacer()
-                    if model.cropping { Text("在预览上拖选保留区域").font(.subheadline) }
                 }
                 .disabled(model.busy)
                 .padding(12)
@@ -174,8 +192,8 @@ struct MultiPageScanView: View {
                 .padding([.horizontal, .bottom], 16)
             }
         } else if model.pages.isEmpty {
-            ContentUnavailableView("多页扫描", systemImage: "doc.viewfinder",
-                                   description: Text("将文稿字面朝下放在玻璃上，点按「扫描一页」。"))
+            ContentUnavailableView("放入原稿", systemImage: "scanner",
+                                   description: Text("将文稿字面朝下放在玻璃上，再点「扫描一页」。"))
         } else {
             ContentUnavailableView("请选择要预览的页", systemImage: "doc")
         }

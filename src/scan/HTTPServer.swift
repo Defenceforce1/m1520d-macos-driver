@@ -19,6 +19,14 @@ struct HTTPResponse {
     }
     static func empty(_ status: Int) -> HTTPResponse { HTTPResponse(status: status) }
 
+    func wireHeaders(keepAlive: Bool) -> Data {
+        var head = "HTTP/1.1 \(self.status) \(self.reason)\r\n"
+        for (k, v) in headers { head += "\(k): \(v)\r\n" }
+        head += "Content-Length: \(self.body.count)\r\n"
+        head += "Connection: \(keepAlive ? "keep-alive" : "close")\r\n\r\n"
+        return Data(head.utf8)
+    }
+
     var reason: String {
         switch status {
         case 200: return "OK"
@@ -119,11 +127,7 @@ final class HTTPServer {
     }
 
     private func send(_ r: HTTPResponse, on c: NWConnection, keepAlive: Bool, next: @escaping () -> Void) {
-        var head = "HTTP/1.1 \(r.status) \(r.reason)\r\n"
-        for (k, v) in r.headers { head += "\(k): \(v)\r\n" }
-        head += "Content-Length: \(r.body.count)\r\n"
-        head += "Connection: \(keepAlive ? "keep-alive" : "close")\r\n\r\n"
-        c.send(content: Data(head.utf8) + r.body, completion: .contentProcessed { err in
+        c.send(content: r.wireHeaders(keepAlive: keepAlive) + r.body, completion: .contentProcessed { err in
             if err != nil || !keepAlive { c.cancel() } else { next() }
         })
     }

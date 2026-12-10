@@ -1,0 +1,225 @@
+#include "raster.h"
+
+#include <cups/cups.h>
+#include <cups/pwg.h>
+#include <fcntl.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <unistd.h>
+
+static bool write_file(void *output, const void *bytes, size_t count)
+{
+    return fwrite(bytes, 1, count, output) == count;
+}
+
+static bool find_media(const cups_page_header2_t *header, int width, int length, struct m1520d_media *media)
+{
+    for (size_t i = 0; i < m1520d_media_count; ++i) {
+        pwg_media_t *known = pwgMediaForPWG(m1520d_media[i].name);
+        if (!known)
+            continue;
+        if (!strcmp(header->cupsPageSizeName, known->pwg) ||
+            (known->ppd && !strcmp(header->cupsPageSizeName, known->ppd)) ||
+            (abs(known->width - width) <= 27 && abs(known->length - length) <= 27)) {
+            *media = m1520d_media[i];
+            return true;
+        }
+    }
+    return m1520d_custom_media(width, length, media);
+}
+
+static m1520d_paper_type_t paper_type(const char *value)
+{
+    if (!value || !*value || !strcasecmp(value, "Stationery"))
+        return M1520D_PAPER_PLAIN;
+    if (!strcasecmp(value, "StationeryRecycled") || !strcasecmp(value, "stationery-recycled"))
+        return M1520D_PAPER_RECYCLED;
+    if (!strcasecmp(value, "StationeryHeavyweight") || !strcasecmp(value, "stationery-heavyweight"))
+        return M1520D_PAPER_THICK;
+    if (!strcasecmp(value, "Labels"))
+        return M1520D_PAPER_LABELS;
+    return 0;
+}
+
+static void ordered_dither(unsigned char matrix[16][16])
+{
+    static const unsigned quadrant[2][2] = {{0, 2}, {3, 1}};
+    for (unsigned y = 0; y < 16; ++y) {
+        for (unsigned x = 0; x < 16; ++x) {
+            unsigned threshold = 0;
+            for (unsigned bit = 0; bit < 4; ++bit)
+                threshold = 4 * threshold + quadrant[(y >> bit) & 1][(x >> bit) & 1];
+            matrix[y][x] = (unsigned char)threshold;
+        }
+    }
+}
+
+static bool encode_page(cups_raster_t *input, const cups_page_header2_t *source,
+    struct raster_job *state, int width, int length, const unsigned char matrix[16][16])
+{
+    unsigned x_dpi = source->HWResolution[0], y_dpi = source->HWResolution[1];
+    bool packed = source->cupsBitsPerPixel == 1 && source->cupsColorSpace == CUPS_CSPACE_K;
+    bool gray = source->cupsBitsPerPixel == 8 && (source->cupsColorSpace == CUPS_CSPACE_K ||
+        source->cupsColorSpace == CUPS_CSPACE_W || source->cupsColorSpace == CUPS_CSPACE_SW);
+    if ((!packed && !gray) || source->cupsColorOrder != CUPS_ORDER_CHUNKED ||
+        (x_dpi != M1520D_BASE_DPI && x_dpi != M1520D_HIGH_DPI) ||
+        (y_dpi != M1520D_BASE_DPI && y_dpi != M1520D_HIGH_DPI) ||
+        source->cupsWidth == 0 || source->cupsHeight == 0 || source->cupsBytesPerLine > 32768)
+        return false;
+
+    // CUPS rasterizes the PPD imageable area. Restore the symmetric white
+    // margins so both transports use the same clipping and duplex geometry.
+    cups_page_header2_t full = *source;
+    unsigned full_width = (unsigned)lround((double)width * x_dpi / 2540.0);
+    unsigned full_height = (unsigned)lround((double)length * y_dpi / 2540.0);
+    if (source->cupsWidth > full_width || source->cupsHeight > full_height ||
+        source->cupsBytesPerLine < (packed ? (source->cupsWidth + 7) / 8 : source->cupsWidth))
+        return false;
+
+    unsigned left = (full_width - source->cupsWidth) / 2;
+    unsigned top = (full_height - source->cupsHeight) / 2;
+    full.cupsWidth = full_width;
+    full.cupsHeight = full_height;
+    full.cupsBytesPerLine = full_width;
+    full.cupsBitsPerColor = full.cupsBitsPerPixel = 8;
+    unsigned char white = source->cupsColorSpace == CUPS_CSPACE_K ? 0 : 255;
+    if (!m1520d_raster_start_page(state, &full, width, length))
+        return false;
+
+    unsigned char *source_row = malloc(source->cupsBytesPerLine);
+    unsigned char *full_row = malloc(full_width);
+    bool ok = source_row && full_row;
+    for (unsigned y = 0; ok && y < full_height; ++y) {
+        memset(full_row, white, full_width);
+        if (y >= top && y - top < source->cupsHeight) {
+            if (cupsRasterReadPixels(input, source_row, source->cupsBytesPerLine) != source->cupsBytesPerLine) {
+                ok = false;
+                break;
+            }
+            if (packed) {
+                for (unsigned x = 0; x < source->cupsWidth; ++x)
+                    full_row[left + x] = source_row[x / 8] & (0x80u >> (x % 8)) ? 255 : 0;
+            } else {
+                memcpy(full_row + left, source_row, source->cupsWidth);
+            }
+        }
+        ok = m1520d_raster_line(state, &full, matrix[(y / state->row_scale) % 16], y, full_row);
+    }
+    free(full_row);
+    free(source_row);
+    return ok && state->rows == state->media.raster_height;
+}
+
+static bool filter(cups_raster_t *input, FILE *buffer, const char *title, unsigned requested_copies,
+    const char *options)
+{
+    unsigned char matrix[16][16];
+    ordered_dither(matrix);
+
+    cups_option_t *parsed = NULL;
+    int count = cupsParseOptions(options, 0, &parsed);
+    const char *quality = cupsGetOption("cupsPrintQuality", count, parsed);
+    const char *ipp_quality = cupsGetOption("print-quality", count, parsed);
+    const char *stock = cupsGetOption("MediaType", count, parsed);
+    if (!stock)
+        stock = cupsGetOption("media-type", count, parsed);
+    bool draft = (quality && !strcmp(quality, "Draft")) || (ipp_quality && !strcmp(ipp_quality, "3"));
+    struct raster_job state = {.toner_mode = draft ? M1520D_TONER_DRAFT : M1520D_TONER_OFF};
+    const char *toner = cupsGetOption("m1520d-toner", count, parsed);
+    if (toner && !strcmp(toner, "on"))
+        state.toner_mode = M1520D_TONER_ON;
+    else if (toner && !strcmp(toner, "off"))
+        state.toner_mode = M1520D_TONER_OFF;
+    const char *rotation = cupsGetOption("m1520d-rotation", count, parsed);
+    const char *skip = cupsGetOption("m1520d-skip-blank", count, parsed);
+    state.rotate_pages = rotation && !strcmp(rotation, "180");
+    m1520d_tone_settings_t tone = {0};
+    const char *tone_option = cupsGetOption("m1520d-tone", count, parsed);
+    int darkness, low, middle, high, end = 0;
+    if (tone_option && sscanf(tone_option, "%4d:%2d:%2d:%2d%n", &darkness, &low, &middle, &high, &end) == 4 &&
+        end && tone_option[end] == '\0' && darkness >= -100 && darkness <= 100 &&
+        low >= -3 && low <= 3 && middle >= -3 && middle <= 3 && high >= -3 && high <= 3)
+        tone = (m1520d_tone_settings_t){.darkness = darkness, .density = {low, middle, high}};
+    cups_page_header2_t header;
+    bool ok = true;
+    unsigned pages = 0;
+    while (ok && cupsRasterReadHeader2(input, &header)) {
+        header.MediaType[sizeof(header.MediaType) - 1] = '\0';
+        header.cupsPageSizeName[sizeof(header.cupsPageSizeName) - 1] = '\0';
+        float page_width = header.cupsPageSize[0] > 0 ? header.cupsPageSize[0] : header.PageSize[0];
+        float page_length = header.cupsPageSize[1] > 0 ? header.cupsPageSize[1] : header.PageSize[1];
+        if (!isfinite(page_width) || !isfinite(page_length) ||
+            page_width < 280 || page_width > 613 || page_length < 359 || page_length > 843) {
+            ok = false;
+            break;
+        }
+        int width = (int)lround(page_width * 2540.0 / 72);
+        int length = (int)lround(page_length * 2540.0 / 72);
+        bool duplex = header.Duplex, rotate_back = duplex && !header.Tumble;
+        if (pages == 0) {
+            state.duplex = duplex;
+            state.rotate_back = rotate_back;
+            state.skip_blank = !duplex && skip && !strcmp(skip, "on");
+            m1520d_raster_apply_overrides(title, &state, &tone);
+            m1520d_build_tone_curve(state.tone, tone.darkness, tone.density);
+        }
+
+        state.paper_type = paper_type(stock ? stock : header.MediaType);
+        ok = state.paper_type && duplex == state.duplex && rotate_back == state.rotate_back &&
+            find_media(&header, width, length, &state.media);
+        if (ok && duplex)
+            ok = state.paper_type <= M1520D_PAPER_RECYCLED && state.media.name &&
+                (!strcmp(state.media.name, "iso_a4_210x297mm") || !strcmp(state.media.name, "na_letter_8.5x11in"));
+        if (ok)
+            ok = encode_page(input, &header, &state, width, length, matrix);
+        if (ok && (!state.skip_blank || !m1520d_raster_is_blank(&state))) {
+            if (!state.started) {
+                unsigned copies = header.NumCopies > 0 && header.NumCopies <= 99 ? header.NumCopies : requested_copies;
+                ok = lhpl_start_job(write_file, buffer, copies, duplex, state.x_dpi);
+                state.started = ok;
+            }
+            if (ok && state.rotate_pages != (state.rotate_back && pages % 2 == 1))
+                m1520d_raster_rotate(&state);
+            if (ok)
+                ok = lhpl_print_page(write_file, buffer, &state.media, state.x_dpi, state.paper_type, state.bitmap);
+        }
+        m1520d_raster_clear_page(&state);
+        ++pages;
+    }
+    cupsFreeOptions(count, parsed);
+    return ok && pages > 0 && (!state.started || lhpl_end_job(write_file, buffer));
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 6 && argc != 7) {
+        fprintf(stderr, "ERROR: Expected CUPS job-id user title copies options [file].\n");
+        return 1;
+    }
+    int fd = argc == 7 ? open(argv[6], O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
+    cups_raster_t *input = fd < 0 ? NULL : cupsRasterOpen(fd, CUPS_RASTER_READ);
+    FILE *buffer = input ? tmpfile() : NULL;
+    char *end;
+    unsigned long copies = strtoul(argv[4], &end, 10);
+    bool ok = buffer && end != argv[4] && *end == '\0' && copies > 0 && copies <= 99 &&
+        filter(input, buffer, argv[3], (unsigned)copies, argv[5]) && fseek(buffer, 0, SEEK_SET) == 0;
+    if (ok) {
+        unsigned char bytes[32768];
+        size_t count;
+        while ((count = fread(bytes, 1, sizeof(bytes), buffer)) != 0 && ok)
+            ok = write_file(stdout, bytes, count);
+        ok = ok && !ferror(buffer) && fflush(stdout) == 0;
+    }
+    if (!ok)
+        fprintf(stderr, "ERROR: Unsupported or interrupted M1520D raster job.\n");
+    if (buffer)
+        fclose(buffer);
+    if (input)
+        cupsRasterClose(input);
+    if (fd >= 0 && fd != STDIN_FILENO)
+        close(fd);
+    return ok ? 0 : 1;
+}

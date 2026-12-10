@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @main
@@ -7,18 +8,22 @@ struct SettingsApp: App {
     @StateObject private var scanModel = MultiPageScanModel(
         binary: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/m1520d-capture")
     )
+    @StateObject private var copyModel = CopyJobModel(
+        binary: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/m1520d-capture")
+    )
 
     var body: some Scene {
-        Window("M1520D 打印设置", id: "print-settings") {
+        Window("M1520D 设置", id: "print-settings") {
             if let script = Bundle.main.url(forResource: "setup", withExtension: "sh") {
-                PrintSettingsView(store: SettingsStore(script: script))
+                PrintSettingsView(store: SettingsStore(script: script), driverSession: workflow.driverSession)
                     .modifier(OpenPrintWorkflow(workflow: workflow, model: jobModel))
+                    .onAppear { Task { await workflow.driverSession.start(using: script) } }
             } else {
                 ContentUnavailableView("无法打开打印设置", systemImage: "exclamationmark.triangle",
                                        description: Text("请从驱动安装包重新解压此应用。"))
             }
         }
-        .defaultSize(width: 570, height: 790)
+        .defaultSize(width: 580, height: 675)
 
         Window("M1520D 本次打印", id: "print-job") {
             PrintJobView(model: jobModel)
@@ -26,7 +31,13 @@ struct SettingsApp: App {
         .defaultSize(width: 880, height: 645)
         .defaultLaunchBehavior(.suppressed)
 
-        Window("M1520D 多页扫描", id: "multipage-scan") {
+        Window("M1520D 复印", id: "copy-job") {
+            CopyView(model: copyModel)
+        }
+        .defaultSize(width: 535, height: 455)
+        .defaultLaunchBehavior(.suppressed)
+
+        Window("M1520D 扫描", id: "multipage-scan") {
             MultiPageScanView(model: scanModel)
         }
         .defaultSize(width: 850, height: 655)
@@ -130,61 +141,77 @@ struct PrintSettingsView: View {
     @StateObject private var model: PrintSettingsModel
     @Environment(\.openWindow) private var openWindow
     let deviceInfoBinary: URL
+    let driverSession: DriverSession?
 
     init(store: SettingsStore, deviceInfoBinary: URL = Bundle.main.bundleURL
-        .appendingPathComponent("Contents/Helpers/m1520d-device-info")) {
+        .appendingPathComponent("Contents/Helpers/m1520d-device-info"), driverSession: DriverSession? = nil) {
         _model = StateObject(wrappedValue: PrintSettingsModel(store: store))
         self.deviceInfoBinary = deviceInfoBinary
+        self.driverSession = driverSession
     }
 
     var body: some View {
         VStack(spacing: 0) {
             Form {
                 DeviceInfoSection(binary: deviceInfoBinary)
-                Group {
-                    imageQuality
-                    colorBalance
-                    pageHandling
+                Section("打印默认设置") {
+                    DisclosureGroup {
+                        imageQuality
+                    } label: {
+                        LabeledContent("省粉模式", value: model.savedToner?.label ?? "—")
+                    }
+                    DisclosureGroup("亮度与灰阶") { colorBalance }
+                    DisclosureGroup("布局与纸张处理") { pageHandling }
                 }
                 .disabled(model.busy || !model.loaded)
+                if let driverSession { DriverSessionSection(session: driverSession) }
             }
             .formStyle(.grouped)
+            .disclosureGroupStyle(SettingsDisclosureStyle())
 
             Divider()
             HStack(alignment: .center, spacing: 12) {
                 if model.busy { ProgressView().controlSize(.small) }
-                Text(model.feedback.isEmpty ? "保存的设置会用于后续打印作业。" : model.feedback)
-                    .font(.subheadline)
-                    .foregroundStyle(model.hasError ? Color.red : Color.secondary)
-                    .accessibilityAddTraits(.updatesFrequently)
+                if !status.isEmpty {
+                    Text(status)
+                        .font(.subheadline)
+                        .foregroundStyle(model.hasError ? Color.red : Color.secondary)
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
                 Spacer()
                 Button(model.hasUnsavedChanges ? "撤销未保存的更改" : "重新读取") { Task { await model.reload() } }
                     .disabled(model.busy)
             }
-            .padding(.horizontal, 22)
+            .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .background(.bar)
         }
         .frame(minWidth: 475, minHeight: 450)
         .toolbar {
-            Button {
-                openWindow(id: "print-job")
-            } label: {
-                Label("本次打印", systemImage: "printer")
+            Button { openWindow(id: "print-job") } label: {
+                Label("本次打印", systemImage: "printer").labelStyle(.iconOnly)
             }
-            Button {
-                openWindow(id: "multipage-scan")
-            } label: {
-                Label("多页扫描", systemImage: "scanner")
+            .help("本次打印")
+            Button { openWindow(id: "copy-job") } label: {
+                Label("复印", systemImage: "doc.on.doc").labelStyle(.iconOnly)
             }
-            .help("打开多页扫描窗口")
+            .help("复印")
+            Button { openWindow(id: "multipage-scan") } label: {
+                Label("扫描", systemImage: "scanner").labelStyle(.iconOnly)
+            }
+            .help("扫描")
         }
         .task { if !model.loaded { await model.reload() } }
     }
 
+    private var status: String {
+        if model.hasError { return model.feedback }
+        return model.hasUnsavedChanges ? "有未保存的打印设置。" : model.feedback
+    }
+
     private var imageQuality: some View {
-        Section("图像质量") {
-            LabeledContent("省粉模式") {
+        Group {
+            LabeledContent("省粉") {
                 Picker("省粉模式", selection: $model.toner) {
                     ForEach(TonerSetting.allCases) { mode in Text(mode.label).tag(mode) }
                 }
@@ -201,7 +228,7 @@ struct PrintSettingsView: View {
     }
 
     private var colorBalance: some View {
-        Section("色彩平衡") {
+        Group {
             brightnessControl
             densityControl("浅灰浓度", value: $model.tone.low)
             densityControl("中间调浓度", value: $model.tone.middle)
@@ -213,7 +240,7 @@ struct PrintSettingsView: View {
     }
 
     private var pageHandling: some View {
-        Section("布局与纸张处理") {
+        Group {
             Toggle("旋转图像 180°", isOn: $model.pages.rotate)
             Toggle("单面跳过空白页", isOn: $model.pages.skipBlank)
             Text("双面作业会保留空白页，维持正反面配对。")
@@ -269,6 +296,41 @@ struct PrintSettingsView: View {
             Button(label) { Task { await save() } }
                 .buttonStyle(.borderedProminent)
                 .disabled(!changed)
+        }
+    }
+}
+
+struct SettingsDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isExpanded.toggle()
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(configuration.isExpanded ? Color.accentColor : Color.secondary)
+                    .frame(width: 11)
+                    .accessibilityHidden(true)
+                configuration.label
+                    .fontWeight(configuration.isExpanded ? .semibold : .regular)
+            }
+            .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+            .padding(.horizontal, 4)
+            .background {
+                if configuration.isExpanded {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.accentColor.opacity(0.12))
+                        .padding(.vertical, -3)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(configuration.isExpanded ? "已展开" : "已折叠")
+
+        if configuration.isExpanded {
+            configuration.content
+                .padding(.leading, 32)
         }
     }
 }

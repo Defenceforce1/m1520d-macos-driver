@@ -12,7 +12,7 @@ struct DeviceInfo: Decodable {
         if tonerPercent < 0 && drumPercent < 0 && totalPages < 0 {
             return "设备暂未返回耗材和计数数据。"
         }
-        return "读数来自通过 USB 连接的 M1520D。"
+        return "已通过 USB 连接"
     }
 }
 
@@ -150,9 +150,6 @@ struct DeviceInfoSection: View {
 
     var body: some View {
         Section("设备信息") {
-            LabeledContent("黑色碳粉", value: model.tonerLabel)
-            LabeledContent("硒鼓剩余寿命", value: model.drumLabel)
-            LabeledContent("累计打印页数", value: model.totalPagesLabel)
             HStack(spacing: 8) {
                 if model.busy { ProgressView().controlSize(.small) }
                 Text(model.message)
@@ -160,9 +157,13 @@ struct DeviceInfoSection: View {
                     .foregroundStyle(.secondary)
                     .accessibilityAddTraits(.updatesFrequently)
                 Spacer()
-                Button("刷新设备信息") { Task { await model.refresh() } }
+                Button("刷新") { Task { await model.refresh() } }
+                    .accessibilityLabel("刷新设备信息")
                     .disabled(model.busy)
             }
+            LabeledContent("黑色碳粉", value: model.tonerLabel).monospacedDigit()
+            LabeledContent("硒鼓剩余寿命", value: model.drumLabel).monospacedDigit()
+            LabeledContent("累计打印页数", value: model.totalPagesLabel).monospacedDigit()
             DisclosureGroup("设备维护") {
                 LabeledContent("设备摘要") {
                     Button("打印…") { model.printSummary() }

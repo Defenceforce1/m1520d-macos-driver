@@ -1,4 +1,5 @@
 #include "lhpl.h"
+#include "raster.h"
 #include "tone.h"
 #include "usb.h"
 
@@ -10,10 +11,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
+#include <launch.h>
+#include <netinet/in.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #define DEFAULT_PORT 18631
+#define AIRPRINT_PORT 18634
+#define IDLE_SECONDS 12
 #define MODEL "Lenovo M1520D"
 #define DRIVER "lenovo-m1520d"
 #define AIRPRINT_NAME MODEL " (AirPrint)"
@@ -23,12 +30,6 @@
 
 static const char *spool_directory;
 
-typedef enum m1520d_toner_mode {
-    M1520D_TONER_OFF,
-    M1520D_TONER_DRAFT,
-    M1520D_TONER_ON,
-} m1520d_toner_mode_t;
-
 static const struct {
     m1520d_paper_type_t value;
     const char *name;
@@ -37,28 +38,6 @@ static const struct {
     {M1520D_PAPER_RECYCLED, "stationery-recycled"},
     {M1520D_PAPER_THICK, "stationery-heavyweight"},
     {M1520D_PAPER_LABELS, "labels"},
-};
-
-struct raster_job {
-    struct m1520d_media media;
-    m1520d_paper_type_t paper_type;
-    unsigned char *bitmap;
-    unsigned char *first_row;
-    unsigned char tone[256];
-    unsigned x_dpi;
-    unsigned row_scale;
-    unsigned stride;
-    unsigned rows;
-    unsigned crop_x;
-    unsigned crop_y;
-    unsigned printable_width;
-    bool duplex;
-    bool rotate_back;
-    bool rotate_pages;
-    bool skip_blank;
-    bool started;
-    m1520d_toner_mode_t toner_mode;
-    bool failed;
 };
 
 static bool write_device(void *opaque, const void *data, size_t length)
@@ -78,17 +57,6 @@ static bool resolve_media(const pappl_media_col_t *requested, struct m1520d_medi
         }
     }
     return m1520d_custom_media(requested->size_width, requested->size_length, result);
-}
-
-static bool raster_matches_media(const cups_page_header2_t *header, const pappl_media_col_t *media)
-{
-    unsigned x_dpi = header->HWResolution[0], y_dpi = header->HWResolution[1];
-    // Allow one PostScript point of rounding in the client's rasterizer.
-    unsigned width = (unsigned)media->size_width * x_dpi / 2540;
-    unsigned length = (unsigned)media->size_length * y_dpi / 2540;
-    unsigned x_tolerance = (x_dpi + 71) / 72, y_tolerance = (y_dpi + 71) / 72;
-    return header->cupsWidth >= width - x_tolerance && header->cupsWidth <= width + x_tolerance &&
-        header->cupsHeight >= length - y_tolerance && header->cupsHeight <= length + y_tolerance;
 }
 
 static m1520d_paper_type_t find_paper_type(const char *type)
@@ -152,32 +120,6 @@ static m1520d_toner_mode_t read_toner_mode(pappl_job_t *job, bool draft)
     return draft ? M1520D_TONER_DRAFT : M1520D_TONER_OFF;
 }
 
-// The macOS driverless backend forwards the document title, but drops custom
-// IPP template attributes. Use a strictly bounded suffix for the PDF workflow.
-static void apply_workflow_settings(pappl_job_t *job, struct raster_job *state,
-    m1520d_tone_settings_t *tone)
-{
-    const char *name = papplJobGetName(job);
-    const char *suffix = name ? strrchr(name, '[') : NULL;
-    int toner, rotate, blank, color, darkness, low, middle, high, end = 0;
-    if (!suffix || sscanf(suffix, "[M1520D/1:%2d,%2d,%2d,%1d,%4d,%2d,%2d,%2d]%n",
-        &toner, &rotate, &blank, &color, &darkness, &low, &middle, &high, &end) != 8 ||
-        end == 0 || suffix[end] != '\0' ||
-        toner < -1 || toner > 1 || rotate < -1 || rotate > 1 || blank < -1 || blank > 1 ||
-        color < 0 || color > 1 || darkness < -100 || darkness > 100 ||
-        low < -3 || low > 3 || middle < -3 || middle > 3 || high < -3 || high > 3)
-        return;
-
-    if (toner >= 0)
-        state->toner_mode = toner ? M1520D_TONER_ON : M1520D_TONER_OFF;
-    if (rotate >= 0)
-        state->rotate_pages = rotate != 0;
-    if (blank >= 0)
-        state->skip_blank = blank && !state->duplex;
-    if (color)
-        *tone = (m1520d_tone_settings_t){.darkness = darkness, .density = {low, middle, high}};
-}
-
 static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_t *device)
 {
     (void)device;
@@ -229,7 +171,7 @@ static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
             tone_settings.density[i] = total < -3 ? -3 : total > 3 ? 3 : total;
         }
     }
-    apply_workflow_settings(job, state, &tone_settings);
+    m1520d_raster_apply_overrides(papplJobGetName(job), state, &tone_settings);
     int darkness = tone_settings.darkness + options->print_darkness + 2 * (options->darkness_configured - 50);
     m1520d_build_tone_curve(state->tone, darkness, tone_settings.density);
     papplJobSetData(job, state);
@@ -241,43 +183,14 @@ static bool start_page(pappl_job_t *job, pappl_pr_options_t *options,
 {
     (void)device;
     (void)page;
-    struct raster_job *state = papplJobGetData(job);
-    const struct m1520d_media *media = &state->media;
     const cups_page_header2_t *header = &options->header;
-    unsigned x_dpi = header->HWResolution[0], y_dpi = header->HWResolution[1];
-    unsigned row_scale = y_dpi == M1520D_HIGH_DPI ? 2 : 1;
-    unsigned crop_x = (M1520D_MARGIN_100TH_MM * x_dpi + 1270) / 2540;
-    unsigned engine_width = m1520d_raster_width(media, x_dpi);
-    bool mono = header->cupsColorSpace == CUPS_CSPACE_K;
-    bool gray = header->cupsColorSpace == CUPS_CSPACE_SW || header->cupsColorSpace == CUPS_CSPACE_W;
-    bool packed_black = header->cupsBitsPerPixel == 1 && mono;
-    bool grayscale = header->cupsBitsPerPixel == 8 && (mono || gray);
-    if ((!packed_black && !grayscale) ||
-        (x_dpi != M1520D_BASE_DPI && x_dpi != M1520D_HIGH_DPI) ||
-        (y_dpi != M1520D_BASE_DPI && !(x_dpi == M1520D_HIGH_DPI && y_dpi == M1520D_HIGH_DPI)) ||
-        (state->x_dpi != 0 && state->x_dpi != x_dpi) ||
-        header->cupsHeight < media->raster_height * row_scale ||
-        header->cupsWidth <= 2 * crop_x || header->cupsWidth - 2 * crop_x > engine_width ||
-        (media->name != NULL && header->cupsWidth > engine_width) ||
-        (media->name == NULL && !raster_matches_media(header, &options->media))) {
-        papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unsupported page: %s, %ux%ux%u, %ux%u dpi",
-            options->media.size_name, header->cupsWidth, header->cupsHeight,
-            header->cupsBitsPerPixel, header->HWResolution[0], header->HWResolution[1]);
-        state->failed = true;
-        return false;
-    }
-    state->stride = engine_width / 8;
-    state->row_scale = row_scale;
-    state->crop_x = crop_x;
-    state->crop_y = (header->cupsHeight - media->raster_height * row_scale) / 2;
-    state->printable_width = header->cupsWidth - 2 * state->crop_x;
-    state->rows = 0;
-    state->bitmap = calloc(media->raster_height, state->stride);
-    if (row_scale == 2)
-        state->first_row = malloc(state->printable_width);
-    state->failed = state->bitmap == NULL || (row_scale == 2 && state->first_row == NULL);
-    state->x_dpi = x_dpi;
-    return !state->failed;
+    if (m1520d_raster_start_page(papplJobGetData(job), header,
+        options->media.size_width, options->media.size_length))
+        return true;
+    papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unsupported page: %s, %ux%ux%u, %ux%u dpi",
+        options->media.size_name, header->cupsWidth, header->cupsHeight,
+        header->cupsBitsPerPixel, header->HWResolution[0], header->HWResolution[1]);
+    return false;
 }
 
 static bool raster_line(pappl_job_t *job, pappl_pr_options_t *options,
@@ -287,74 +200,8 @@ static bool raster_line(pappl_job_t *job, pappl_pr_options_t *options,
     struct raster_job *state = papplJobGetData(job);
     if (state->failed)
         return false;
-    if (row < state->crop_y || row - state->crop_y >= state->media.raster_height * state->row_scale)
-        return true;
-    unsigned input_y = row - state->crop_y;
-    unsigned y = input_y / state->row_scale;
-    bool first = state->row_scale == 2 && input_y % 2 == 0;
-    bool packed = options->header.cupsBitsPerPixel == 1;
-    bool black_space = options->header.cupsColorSpace == CUPS_CSPACE_K;
-    unsigned white = black_space ? 0u : 255u;
-    const unsigned char *thresholds = options->dither[(row / state->row_scale) % 16];
-    unsigned char *target = state->bitmap + (size_t)y * state->stride;
-    for (unsigned x = 0; x < state->printable_width; ++x) {
-        unsigned source = x + state->crop_x;
-        unsigned value = packed ? 255u * !!(line[source / 8] & (0x80u >> (source % 8))) : line[source];
-        if (first) {
-            state->first_row[x] = (unsigned char)value;
-            continue;
-        }
-        // Apple Raster delivers square pixels. Average vertical pairs before halftoning.
-        if (state->row_scale == 2)
-            value = (value + state->first_row[x] + 1) / 2;
-        value = black_space ? state->tone[value] : 255u - state->tone[255u - value];
-        unsigned threshold = thresholds[source % 16];
-        bool black = value == 255u - white ||
-            (value != white && (black_space ? value > threshold : value <= threshold));
-        if (!black)
-            continue;
-        unsigned ink = black_space ? value : 255u - value;
-        if (state->toner_mode == M1520D_TONER_DRAFT && (x + 3 * y) % 8 == 0)
-            continue;
-        if (state->toner_mode == M1520D_TONER_ON &&
-            !m1520d_keep_toner_dot(ink, x, y, state->x_dpi == M1520D_HIGH_DPI))
-            continue;
-        target[x / 8] |= (unsigned char)(0x80u >> (x % 8));
-    }
-    if (!first)
-        ++state->rows;
-    return true;
-}
-
-static void rotate_image(struct raster_job *state)
-{
-    // Rotate only the printable rectangle, excluding the engine's padded columns.
-    unsigned width = state->printable_width;
-    unsigned height = state->media.raster_height;
-    unsigned stride = state->stride;
-    for (size_t index = 0; index < (size_t)width * height / 2; ++index) {
-        unsigned x = (unsigned)(index % width);
-        unsigned y = (unsigned)(index / width);
-        unsigned opposite_x = width - 1 - x;
-        unsigned opposite_y = height - 1 - y;
-        unsigned char *first = state->bitmap + (size_t)y * stride + x / 8;
-        unsigned char *last = state->bitmap + (size_t)opposite_y * stride + opposite_x / 8;
-        unsigned char a = (unsigned char)(0x80u >> (x % 8));
-        unsigned char b = (unsigned char)(0x80u >> (opposite_x % 8));
-        if (!!(*first & a) != !!(*last & b)) {
-            *first ^= a;
-            *last ^= b;
-        }
-    }
-}
-
-static bool page_is_blank(const struct raster_job *state)
-{
-    size_t size = (size_t)state->stride * state->media.raster_height;
-    for (size_t i = 0; i < size; ++i)
-        if (state->bitmap[i] != 0)
-            return false;
-    return true;
+    return m1520d_raster_line(state, &options->header, options->dither[(row / state->row_scale) % 16],
+        row, line);
 }
 
 static void report_usb_error(pappl_job_t *job)
@@ -373,7 +220,7 @@ static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
     bool sent = false;
     bool ok = !state->failed && state->rows == state->media.raster_height;
     if (ok && !papplJobIsCanceled(job)) {
-        if (state->skip_blank && page_is_blank(state)) {
+        if (state->skip_blank && m1520d_raster_is_blank(state)) {
             papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Skipped blank page %u.", page + 1);
         } else {
             if (!state->started) {
@@ -388,7 +235,7 @@ static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
             }
             bool rotate_back = state->rotate_back && page % 2 == 1;
             if (ok && state->rotate_pages != rotate_back)
-                rotate_image(state);
+                m1520d_raster_rotate(state);
             if (ok) {
                 ok = lhpl_print_page(write_device, device, &state->media, state->x_dpi, state->paper_type, state->bitmap);
                 // PAPPL may buffer small writes. Count the page only after the USB transfer.
@@ -401,10 +248,7 @@ static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
         report_usb_error(job);
         ok = false;
     }
-    free(state->bitmap);
-    state->bitmap = NULL;
-    free(state->first_row);
-    state->first_row = NULL;
+    m1520d_raster_clear_page(state);
     options->raster_page_skipped = !sent || !ok;
     state->failed = !ok;
     return ok;
@@ -424,8 +268,7 @@ static bool end_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_
         }
     }
     ok = ok && !state->failed;
-    free(state->bitmap);
-    free(state->first_row);
+    m1520d_raster_clear_page(state);
     free(state);
     papplJobSetData(job, NULL);
     return ok;
@@ -527,13 +370,43 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
     return true;
 }
 
+static bool activate_print_listener(pappl_system_t *system, const char *name,
+    int port, uint32_t bind_address, bool required)
+{
+    int *fds = NULL;
+    size_t count = 0;
+    int error = launch_activate_socket(name, &fds, &count);
+    if (error == ENOENT && !required)
+        return true;
+    if (error != 0) {
+        fprintf(stderr, "Unable to activate %s: %s\n", name, strerror(error));
+        return false;
+    }
+
+    struct sockaddr_in address = {0};
+    socklen_t address_size = sizeof(address);
+    bool adopted = count == 1 &&
+        getsockname(fds[0], (struct sockaddr *)&address, &address_size) == 0 &&
+        address.sin_family == AF_INET && address.sin_addr.s_addr == htonl(bind_address) &&
+        address.sin_port == htons(port) &&
+        papplSystemAdoptListener(system, fds[0], IDLE_SECONDS);
+    if (!adopted) {
+        fprintf(stderr, "Unexpected address for the %s activation socket.\n", name);
+        for (size_t i = 0; i < count; ++i)
+            close(fds[i]);
+    }
+    free(fds);
+    return adopted;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "probe") == 0)
         return m1520d_probe_usb() ? EXIT_SUCCESS : EXIT_FAILURE;
     bool airprint = argc > 1 && strcmp(argv[1], "airprint") == 0;
-    if ((argc != 3 && argc != 4) || (!airprint && strcmp(argv[1], "serve") != 0)) {
-        fprintf(stderr, "Usage: %s probe | {serve|airprint} SPOOL_DIRECTORY [PORT]\n", argv[0]);
+    bool activated = argc > 1 && strcmp(argv[1], "activate") == 0;
+    if ((argc != 3 && argc != 4) || (!airprint && !activated && strcmp(argv[1], "serve") != 0)) {
+        fprintf(stderr, "Usage: %s probe | {serve|airprint|activate} SPOOL_DIRECTORY [PORT]\n", argv[0]);
         return EXIT_FAILURE;
     }
     char *end = NULL;
@@ -560,7 +433,11 @@ int main(int argc, char **argv)
         airprint ? "_universal,_print" : NULL, argv[2], "-", PAPPL_LOGLEVEL_INFO, NULL, false);
     if (system == NULL)
         return EXIT_FAILURE;
-    if (!papplSystemAddListeners(system, airprint ? NULL : "127.0.0.1")) {
+    bool listening = activated ?
+        activate_print_listener(system, "Listener", (int)port, INADDR_LOOPBACK, true) &&
+        activate_print_listener(system, "AirPrint", AIRPRINT_PORT, INADDR_ANY, false) :
+        papplSystemAddListeners(system, airprint ? NULL : "127.0.0.1");
+    if (!listening) {
         papplSystemDelete(system);
         return EXIT_FAILURE;
     }
