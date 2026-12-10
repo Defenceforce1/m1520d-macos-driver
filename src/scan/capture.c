@@ -20,7 +20,8 @@ struct ScanFormat {
     const char *name;
     unsigned output_width;
     unsigned output_height;
-    unsigned capture_dpi;
+    unsigned capture_x_dpi;
+    unsigned capture_y_dpi;
     unsigned capture_width;
     unsigned capture_lines;
     unsigned scale;
@@ -28,9 +29,10 @@ struct ScanFormat {
 
 // USB extents for an A4 platen scan, as selected by the factory driver.
 static const struct ScanFormat formats[] = {
-    {"150", PREVIEW_WIDTH, 1753, 300, 2496, 3512, 2},
-    {"300", 2480, 3506, 300, 2496, 3507, 1},
-    {"600", 4960, 7012, 600, 4960, 7015, 1},
+    {"150", PREVIEW_WIDTH, 1753, 300, 300, 2496, 3512, 2},
+    {"300", 2480, 3506, 300, 300, 2496, 3507, 1},
+    {"600", 4960, 7012, 600, 600, 4960, 7015, 1},
+    {"1200", 9920, 7012, 1200, 600, 9952, 7017, 1},
 };
 
 enum ScannerStatus {
@@ -86,8 +88,8 @@ static void scan_settings(unsigned char packet[168], const struct ScanFormat *fo
     }
     put_le(settings + 72, channels == 1 ? 2 : 4, 4);
     put_le(settings + 76, channels * 8, 4);
-    put_le(settings + 88, format->capture_dpi, 4);
-    put_le(settings + 92, format->capture_dpi, 4);
+    put_le(settings + 88, format->capture_x_dpi, 4);
+    put_le(settings + 92, format->capture_y_dpi, 4);
     put_le(settings + 104, format->capture_width, 4);
     put_le(settings + 108, format->capture_lines, 4);
     settings[140] = 1;
@@ -229,7 +231,7 @@ int main(int argc, char **argv)
     const char *mode = argc == 3 ? argv[2] : "gray";
     bool rgb = strcmp(mode, "rgb") == 0;
     if ((argc != 1 && argc != 3) || format == NULL || (!rgb && strcmp(mode, "gray") != 0)) {
-        fprintf(stderr, "Usage: %s [150|300|600 gray|rgb] > scan.pnm\n", argv[0]);
+        fprintf(stderr, "Usage: %s [150|300|600|1200 gray|rgb] > scan.pnm\n", argv[0]);
         return EXIT_FAILURE;
     }
     unsigned channels = rgb ? 3 : 1;

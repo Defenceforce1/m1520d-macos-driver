@@ -25,7 +25,7 @@ build/m1520d-printer: $(SOURCES) src/lhpl.h src/tone.h $(USB_STATUS_HEADERS) $(L
 	$(CC) $(CFLAGS) -I'$(PAPPL)' -I'$(USB)/libusb' -Ivendor/jbig $(SOURCES) \
 	    $(foreach library,$(LIBRARIES),'$(library)') -lcups -lpam -lz $(FRAMEWORKS) -o $@
 
-build/m1520d-device-info: src/device-info.c $(USB_STATUS) $(USB_STATUS_HEADERS) $(USB_LIBRARY) $(PAPPL)/pappl/libpappl.a
+build/m1520d-device-info: src/device-info.c src/maintenance.c src/maintenance.h $(USB_STATUS) $(USB_STATUS_HEADERS) $(USB_LIBRARY) $(PAPPL)/pappl/libpappl.a
 	mkdir -p build
 	$(CC) $(CFLAGS) -I'$(PAPPL)' -I'$(USB)/libusb' $(filter %.c,$^) \
 	    '$(USB_LIBRARY)' -lcups $(USB_FRAMEWORKS) -o $@
@@ -46,8 +46,13 @@ build/test-printer-status: tests/test_printer_status.c src/printer-status.c src/
 	mkdir -p build
 	$(CC) $(CFLAGS) -I'$(PAPPL)' -Isrc $(filter %.c,$^) -lcups -o $@
 
-test-status: build/test-printer-status
+build/test-maintenance: tests/test_maintenance.c src/maintenance.c src/maintenance.h $(USB_STATUS_HEADERS)
+	mkdir -p build
+	$(CC) $(CFLAGS) -I'$(PAPPL)' -I'$(USB)/libusb' -Isrc $(filter %.c,$^) -o $@
+
+test-status: build/test-printer-status build/test-maintenance
 	./build/test-printer-status
+	./build/test-maintenance
 
 .PHONY: scan
 scan: build/m1520d-capture build/m1520d-scan-service

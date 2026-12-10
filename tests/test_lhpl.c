@@ -42,7 +42,7 @@ static void check_page(const struct m1520d_media *paper, unsigned dpi, m1520d_pa
     assert(bitmap != NULL);
     bitmap[101] = 0x80;
     struct output output = {0};
-    bool duplex = paper_type != M1520D_PAPER_THICK;
+    bool duplex = paper_type == M1520D_PAPER_PLAIN || paper_type == M1520D_PAPER_RECYCLED;
     assert(lhpl_start_job(write_output, &output, 2, duplex, dpi));
     assert(strstr((const char *)output.data, duplex ? "@PJL SET DUPLEX=ON\r\n" : "@PJL SET DUPLEX=OFF\r\n") != NULL);
     assert(strstr((const char *)output.data, "@PJL SET COPIES=2\r\n") != NULL);
@@ -111,7 +111,10 @@ int main(void)
     assert(M1520D_PAPER_PLAIN == 1 && M1520D_PAPER_RECYCLED == 2 && M1520D_PAPER_THICK == 3);
     check_page(&m1520d_media[0], M1520D_BASE_DPI, M1520D_PAPER_RECYCLED);
     check_page(&m1520d_media[0], M1520D_HIGH_DPI, M1520D_PAPER_THICK);
+    assert(M1520D_PAPER_LABELS == 5);
+    check_page(&m1520d_media[0], M1520D_BASE_DPI, M1520D_PAPER_LABELS);
+    check_page(&m1520d_media[0], M1520D_HIGH_DPI, M1520D_PAPER_LABELS);
     check_custom_media();
-    printf("LHPL framing, three paper types, both resolutions, and %zu named sizes plus custom media: OK\n", m1520d_media_count);
+    printf("LHPL framing, four paper types, both resolutions, and %zu named sizes plus custom media: OK\n", m1520d_media_count);
     return 0;
 }

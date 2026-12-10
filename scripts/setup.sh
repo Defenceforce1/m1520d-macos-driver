@@ -13,6 +13,80 @@ PAGES="$SPOOL/pages.conf"
 TONER_SAVE="$SPOOL/toner.conf"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 SERVICE="gui/$UID_NUMBER/$LABEL"
+SCAN_LABEL=io.github.m1520d.scanner
+SCAN_SERVICE="gui/$UID_NUMBER/$SCAN_LABEL"
+SCAN_PLIST="$HOME/Library/LaunchAgents/$SCAN_LABEL.plist"
+SCAN_DATA="$DATA/scanner"
+SCAN_LOG="$DATA/scanner.log"
+
+scanner_ready() {
+    /usr/bin/curl --noproxy '*' -fsS --max-time 1 \
+        http://127.0.0.1:18632/eSCL/ScannerCapabilities 2>/dev/null |
+        grep -q '942ea7fe-284b-4c12-ad32-655e5a8924d1'
+}
+
+install_scanner() (
+    if [ "$(uname -m)" != arm64 ] || [ "$UID_NUMBER" -eq 0 ]; then
+        echo 'Run this from a regular Apple silicon macOS login, without sudo.' >&2
+        exit 1
+    fi
+    if [ ! -x "$ROOT/build/m1520d-scan-service" ] || [ ! -x "$ROOT/build/m1520d-capture" ]; then
+        echo 'Missing scanner tools. Run make scan or use the compiled release.' >&2
+        exit 1
+    fi
+    if ! launchctl print "$SCAN_SERVICE" >/dev/null 2>&1 && scanner_ready; then
+        echo 'Stop the foreground Scan.command session before installing the login service.' >&2
+        exit 1
+    fi
+
+    umask 077
+    mkdir -p "$SCAN_DATA" "$HOME/Library/LaunchAgents"
+    staging=$(mktemp -d "$SCAN_DATA/.install.XXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    trap 'exit 1' HUP INT TERM
+    for tool in m1520d-scan-service m1520d-capture; do
+        install -m 755 "$ROOT/build/$tool" "$staging/$tool"
+    done
+    new_plist="$staging/$SCAN_LABEL.plist"
+    plutil -create xml1 "$new_plist"
+    plutil -insert Label -string "$SCAN_LABEL" "$new_plist"
+    plutil -insert ProgramArguments -array "$new_plist"
+    plutil -insert ProgramArguments.0 -string "$SCAN_DATA/m1520d-scan-service" "$new_plist"
+    plutil -insert RunAtLoad -bool YES "$new_plist"
+    plutil -insert KeepAlive -bool YES "$new_plist"
+    plutil -insert StandardOutPath -string "$SCAN_LOG" "$new_plist"
+    plutil -insert StandardErrorPath -string "$SCAN_LOG" "$new_plist"
+    if launchctl print "$SCAN_SERVICE" >/dev/null 2>&1; then
+        launchctl bootout "$SCAN_SERVICE"
+    fi
+    for tool in m1520d-scan-service m1520d-capture; do
+        mv -f "$staging/$tool" "$SCAN_DATA/$tool"
+    done
+    mv -f "$new_plist" "$SCAN_PLIST"
+    if ! launchctl bootstrap "gui/$UID_NUMBER" "$SCAN_PLIST"; then
+        rm -f "$SCAN_PLIST"
+        echo 'macOS could not register the scanner login service.' >&2
+        exit 1
+    fi
+    for attempt in 1 2 3 4 5; do
+        if launchctl print "$SCAN_SERVICE" >/dev/null 2>&1 && scanner_ready; then
+            echo 'Scanner login service is running. Open Image Capture.'
+            exit 0
+        fi
+        sleep 1
+    done
+    launchctl bootout "$SCAN_SERVICE" 2>/dev/null || true
+    rm -f "$SCAN_PLIST"
+    echo "The scanner service did not start. See $SCAN_LOG" >&2
+    exit 1
+)
+
+uninstall_scanner() {
+    if launchctl print "$SCAN_SERVICE" >/dev/null 2>&1; then
+        launchctl bootout "$SCAN_SERVICE"
+    fi
+    rm -f "$SCAN_PLIST" "$SCAN_DATA/m1520d-capture" "$SCAN_DATA/m1520d-scan-service"
+}
 
 queue_exists() {
     /usr/bin/lpstat -v "$QUEUE" >/dev/null 2>&1
@@ -110,6 +184,24 @@ install)
     if [ "$mode" = airprint ]; then
         echo 'AirPrint sharing enabled. Look for Lenovo M1520D (AirPrint) on the same local network.'
     fi
+    if [ -x "$ROOT/build/m1520d-scan-service" ] && [ -x "$ROOT/build/m1520d-capture" ]; then
+        install_scanner
+    fi
+    ;;
+scan-install)
+    install_scanner
+    ;;
+scan-status)
+    if launchctl print "$SCAN_SERVICE" >/dev/null 2>&1 && scanner_ready; then
+        echo 'Scanner login service is running.'
+    else
+        echo 'Scanner login service is inactive.' >&2
+        exit 1
+    fi
+    ;;
+scan-uninstall)
+    uninstall_scanner
+    echo 'Removed the scanner login service.'
     ;;
 uninstall)
     if owns_queue; then
@@ -119,7 +211,8 @@ uninstall)
         launchctl bootout "$SERVICE"
     fi
     rm -f "$PLIST" "$DATA/m1520d-printer" "$DATA/m1520d-printer.new"
-    echo 'Removed the native printer service and its print queue.'
+    uninstall_scanner
+    echo 'Removed the native printer and scanner services and the print queue.'
     ;;
 status)
     /usr/bin/lpstat -v "$QUEUE"
@@ -195,5 +288,5 @@ toner)
     save_print_settings "$TONER_SAVE" "$2"
     echo 'Toner saving mode saved for new print jobs.'
     ;;
-*) echo "Usage: $0 [install [--airprint]|status|tone|pages|toner|uninstall]" >&2; exit 2 ;;
+*) echo "Usage: $0 [install [--airprint]|status|scan-install|scan-status|scan-uninstall|tone|pages|toner|uninstall]" >&2; exit 2 ;;
 esac

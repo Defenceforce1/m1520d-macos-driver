@@ -55,7 +55,7 @@ private let capabilities = """
       </scan:DiscreteResolutions></scan:SupportedResolutions>
     </scan:SettingProfile></scan:SettingProfiles>
     <scan:SupportedIntents><scan:Intent>Document</scan:Intent><scan:Intent>Preview</scan:Intent></scan:SupportedIntents>
-    <scan:MaxOpticalXResolution>600</scan:MaxOpticalXResolution><scan:MaxOpticalYResolution>600</scan:MaxOpticalYResolution>
+    <scan:MaxOpticalXResolution>1200</scan:MaxOpticalXResolution><scan:MaxOpticalYResolution>600</scan:MaxOpticalYResolution>
   </scan:PlatenInputCaps></scan:Platen>
 </scan:ScannerCapabilities>
 """
@@ -75,7 +75,7 @@ private extension ScanRegion {
         let xResolution = tag("XResolution")
         let yResolution = tag("YResolution")
         guard let dpi = Int(xResolution ?? yResolution ?? "150"), resolutions.contains(dpi),
-              yResolution == nil || Int(yResolution ?? "") == dpi,
+              let outputDPIY = Int(yResolution ?? String(dpi)),
               let mode = ScanMode(rawValue: tag("ColorMode") ?? ScanMode.grayscale.rawValue) else { return nil }
         if let source = tag("InputSource"), !["Platen", "Flatbed"].contains(source) { return nil }
         let mimeType = tag("DocumentFormatExt") ?? tag("DocumentFormat") ?? ScanImageFormat.jpeg.rawValue
@@ -89,7 +89,7 @@ private extension ScanRegion {
               let y = number("YOffset", fallback: 0, maximum: platenHeight - 1),
               let w = number("Width", fallback: platenWidth - x, maximum: platenWidth + 4),
               let h = number("Height", fallback: platenHeight - y, maximum: platenHeight + 4) else { return nil }
-        self.init(dpi: dpi, mode: mode, format: format, x: x, y: y, width: w, height: h)
+        self.init(dpi: dpi, mode: mode, format: format, x: x, y: y, width: w, height: h, outputDPIY: outputDPIY)
     }
 }
 

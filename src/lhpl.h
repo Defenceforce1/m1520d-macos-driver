@@ -13,6 +13,7 @@ typedef enum m1520d_paper_type {
     M1520D_PAPER_PLAIN = 1,
     M1520D_PAPER_RECYCLED = 2,
     M1520D_PAPER_THICK = 3,
+    M1520D_PAPER_LABELS = 5,
 } m1520d_paper_type_t;
 
 struct m1520d_media {

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct DeviceInfo: Decodable {
@@ -17,9 +18,21 @@ struct DeviceInfo: Decodable {
 
 @MainActor
 final class DeviceInfoModel: ObservableObject {
+    enum Consumable: String {
+        case toner, drum
+
+        var title: String { self == .toner ? "碳粉盒" : "硒鼓" }
+    }
+
     @Published private(set) var info: DeviceInfo?
     @Published private(set) var busy = false
     @Published private(set) var failed = false
+    @Published private(set) var maintenanceBusy = false
+    @Published private(set) var savedSleep: Int?
+    @Published private(set) var maintenanceMessage = ""
+    @Published var sleepMinutes = 1
+    @Published var confirmReset = false
+    @Published var consumable: Consumable?
 
     private let binary: URL
 
@@ -38,6 +51,72 @@ final class DeviceInfoModel: ObservableObject {
             info = try JSONDecoder().decode(DeviceInfo.self, from: Data(output.utf8))
         } catch {
             failed = true
+        }
+    }
+
+    func readSleep() async {
+        await maintain(["get-sleep"]) { result in
+            updateSleep(result)
+            maintenanceMessage = ""
+        }
+    }
+
+    func saveSleep() async {
+        await maintain(["set-sleep", String(sleepMinutes)]) { result in
+            updateSleep(result)
+            maintenanceMessage = "已从打印机核对休眠时间。"
+        }
+    }
+
+    func reset(_ consumable: Consumable) async {
+        await maintain(["reset-\(consumable.rawValue)", "--confirm-replaced"]) { _ in
+            maintenanceMessage = "打印机已确认\(consumable.title)复位。"
+            await refresh()
+        }
+    }
+
+    private func maintain(_ arguments: [String], apply: (String) async -> Void) async {
+        guard !maintenanceBusy else { return }
+        maintenanceBusy = true
+        defer { maintenanceBusy = false }
+        do {
+            let result = try await runSettingsCommand(binary, arguments: arguments)
+            await apply(result)
+        } catch {
+            savedSleep = nil
+            maintenanceMessage = "打印机未确认操作。请在设备空闲时重新读取。"
+        }
+    }
+
+    private func updateSleep(_ result: String) {
+        savedSleep = Int(result)
+        if let savedSleep { sleepMinutes = savedSleep }
+    }
+
+    func printSummary() {
+        let report = NSTextView(frame: NSRect(x: 0, y: 0, width: 460, height: 245))
+        report.font = NSFont.systemFont(ofSize: 13)
+        report.string = """
+        Lenovo M1520D 设备摘要
+
+        黑色碳粉　\(tonerLabel)
+        硒鼓剩余寿命　\(drumLabel)
+        累计打印页数　\(totalPagesLabel)
+        休眠时间　\(savedSleep.map { "\($0) 分钟" } ?? "—")
+
+        \(info?.statusMessage ?? "设备读数暂不可用。")
+        """
+        guard let settings = NSPrintInfo.shared.copy() as? NSPrintInfo else { return }
+        if let printer = NSPrinter(name: "Lenovo_M1520D_Native") {
+            settings.printer = printer
+        }
+        settings.isVerticallyCentered = false
+        let operation = NSPrintOperation(view: report, printInfo: settings)
+        operation.jobTitle = "Lenovo M1520D 设备摘要"
+        if let window = NSApp.keyWindow {
+            operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+        } else {
+            operation.run()
         }
     }
 
@@ -85,21 +164,58 @@ struct DeviceInfoSection: View {
                     .disabled(model.busy)
             }
             DisclosureGroup("设备维护") {
-                LabeledContent("打印配置页") {
-                    Text("设备就绪时，在 1 秒内按电源键 3 次。")
+                LabeledContent("设备摘要") {
+                    Button("打印…") { model.printSummary() }
+                        .disabled(model.busy || model.info?.offline != false)
                 }
-                LabeledContent("更换耗材后复位") {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("设备待机时打开上盖。")
-                        Text("换碳粉盒后，在 1 秒内按电源键 2 次。")
-                        Text("换硒鼓后，在 2 秒内按电源键 5 次。")
-                        Text("合盖后等设备回到待机，再刷新设备信息。")
+                LabeledContent("休眠时间") {
+                    HStack {
+                        if model.savedSleep != nil {
+                            Stepper("\(model.sleepMinutes) 分钟", value: $model.sleepMinutes, in: 1...30)
+                                .fixedSize()
+                            Button("保存") { Task { await model.saveSleep() } }
+                                .disabled(model.savedSleep == model.sleepMinutes)
+                        }
+                        Button("读取") { Task { await model.readSleep() } }
                     }
+                    .disabled(model.maintenanceBusy)
                 }
-                Link("联想 M1520D 用户手册",
-                     destination: URL(string: "https://pro.lenovoimage.com/Manuals/M100_Series_Manuals_20210518102743.pdf#page=87")!)
+                LabeledContent("耗材复位") {
+                    HStack {
+                        resetButton(.toner)
+                        resetButton(.drum)
+                    }
+                    .disabled(model.maintenanceBusy || model.savedSleep == nil)
+                }
+                if model.maintenanceBusy || !model.maintenanceMessage.isEmpty {
+                    HStack {
+                        if model.maintenanceBusy { ProgressView().controlSize(.small) }
+                        Text(model.maintenanceMessage).font(.subheadline)
+                    }
+                    .accessibilityAddTraits(.updatesFrequently)
+                }
+                DisclosureGroup("机身按键操作") {
+                    Text("设备就绪时，在 1 秒内按电源键 3 次可打印原厂配置页。")
+                    Text("待机时打开上盖。更换碳粉盒后，在 1 秒内按电源键 2 次。更换硒鼓后，在 2 秒内按 5 次。合盖后刷新设备信息。")
+                    Link("联想 M1520D 用户手册",
+                         destination: URL(string: "https://pro.lenovoimage.com/Manuals/M100_Series_Manuals_20210518102743.pdf#page=87")!)
+                }
             }
         }
         .task { await model.refresh() }
+        .alert("复位\(model.consumable?.title ?? "耗材")？",
+               isPresented: $model.confirmReset, presenting: model.consumable) { item in
+            Button("已更换并复位", role: .destructive) { Task { await model.reset(item) } }
+            Button("取消", role: .cancel) {}
+        } message: { item in
+            Text("请在安装新\(item.title)后复位。复位会清除该耗材的使用记录。")
+        }
+    }
+
+    private func resetButton(_ item: DeviceInfoModel.Consumable) -> some View {
+        Button("复位\(item.title)…") {
+            model.consumable = item
+            model.confirmReset = true
+        }
     }
 }

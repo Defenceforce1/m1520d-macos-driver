@@ -55,7 +55,7 @@ struct MultiPageScanView: View {
             .fixedSize()
             Picker("分辨率", selection: $model.dpi) {
                 ForEach(resolutions, id: \.self) { dpi in
-                    Text("\(dpi) dpi").tag(dpi)
+                    Text(scanResolutionLabel(dpi)).tag(dpi)
                 }
             }
             .fixedSize()
@@ -75,12 +75,12 @@ struct MultiPageScanView: View {
                     HStack(spacing: 12) {
                         Image(decorative: page.thumbnail, scale: 1)
                             .resizable()
-                            .scaledToFit()
+                            .aspectRatio(210.0 / 297.0, contentMode: .fit)
                             .frame(width: 38, height: 50)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("第 \(index + 1) 页")
-                            Text("\(page.mode.label) · \(page.dpi) dpi")
+                            Text("\(page.mode.label) · \(scanResolutionLabel(page.dpi))")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

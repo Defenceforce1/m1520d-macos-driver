@@ -27,10 +27,14 @@ typedef enum m1520d_toner_mode {
     M1520D_TONER_ON,
 } m1520d_toner_mode_t;
 
-static const char *const paper_types[] = {
-    [M1520D_PAPER_PLAIN - 1] = "stationery",
-    [M1520D_PAPER_RECYCLED - 1] = "stationery-recycled",
-    [M1520D_PAPER_THICK - 1] = "stationery-heavyweight",
+static const struct {
+    m1520d_paper_type_t value;
+    const char *name;
+} paper_types[] = {
+    {M1520D_PAPER_PLAIN, "stationery"},
+    {M1520D_PAPER_RECYCLED, "stationery-recycled"},
+    {M1520D_PAPER_THICK, "stationery-heavyweight"},
+    {M1520D_PAPER_LABELS, "labels"},
 };
 
 struct raster_job {
@@ -90,8 +94,8 @@ static m1520d_paper_type_t find_paper_type(const char *type)
     if (!type[0] || strcmp(type, "auto") == 0)
         return M1520D_PAPER_PLAIN;
     for (size_t i = 0; i < sizeof(paper_types) / sizeof(paper_types[0]); ++i)
-        if (strcmp(type, paper_types[i]) == 0)
-            return (m1520d_paper_type_t)(i + 1);
+        if (strcmp(type, paper_types[i].name) == 0)
+            return paper_types[i].value;
     return 0;
 }
 
@@ -160,8 +164,8 @@ static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
         return false;
     }
     bool duplex = options->sides != PAPPL_SIDES_ONE_SIDED;
-    if (duplex && paper_type == M1520D_PAPER_THICK) {
-        papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Thick paper supports one-sided printing only.");
+    if (duplex && (paper_type == M1520D_PAPER_THICK || paper_type == M1520D_PAPER_LABELS)) {
+        papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Thick paper and labels support one-sided printing only.");
         return false;
     }
     struct raster_job *state = calloc(1, sizeof(*state));
@@ -454,7 +458,7 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
     driver->source[0] = "main";
     driver->num_type = (int)(sizeof(paper_types) / sizeof(paper_types[0]));
     for (int i = 0; i < driver->num_type; ++i)
-        driver->type[i] = paper_types[i];
+        driver->type[i] = paper_types[i].name;
     driver->bin[0] = "face-down";
     pappl_media_col_t *ready = &driver->media_ready[0];
     pwg_media_t *a4 = pwgMediaForPWG(m1520d_media[0].name);

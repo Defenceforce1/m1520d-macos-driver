@@ -1,12 +1,53 @@
 #include "usb.h"
+#include "maintenance.h"
 
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
-int main(void)
+static int maintenance(int argc, char **argv)
 {
+    m1520d_maintenance_command_t command = M1520D_READ_SLEEP;
+    unsigned minutes = 0;
+    if (argc == 3 && strcmp(argv[1], "set-sleep") == 0) {
+        char *end;
+        long value = strtol(argv[2], &end, 10);
+        if (end == argv[2] || *end != '\0' || value < 1 || value > 30) {
+            fputs("Sleep time must be between 1 and 30 minutes.\n", stderr);
+            return EXIT_FAILURE;
+        }
+        minutes = (unsigned)value;
+        command = M1520D_WRITE_SLEEP;
+    } else if (argc == 3 && strcmp(argv[2], "--confirm-replaced") == 0) {
+        if (strcmp(argv[1], "reset-toner") == 0)
+            command = M1520D_RESET_TONER;
+        else if (strcmp(argv[1], "reset-drum") == 0)
+            command = M1520D_RESET_DRUM;
+        else
+            return EXIT_FAILURE;
+    } else if (argc != 2 || strcmp(argv[1], "get-sleep") != 0) {
+        fputs("Use get-sleep, set-sleep MINUTES, reset-toner --confirm-replaced, or reset-drum --confirm-replaced.\n", stderr);
+        return EXIT_FAILURE;
+    }
+
+    alarm(13);
+    int result = m1520d_usb_maintenance(command, minutes);
+    alarm(0);
+    if (result < 0) {
+        fputs("The printer did not confirm the maintenance operation.\n", stderr);
+        return EXIT_FAILURE;
+    }
+    if (command == M1520D_READ_SLEEP || command == M1520D_WRITE_SLEEP)
+        printf("%d\n", result);
+    return EXIT_SUCCESS;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 1)
+        return maintenance(argc, argv);
     // Keep a stalled USB request from leaving the settings refresh running indefinitely.
     alarm(8);
     m1520d_printer_status_t status = m1520d_usb_status();

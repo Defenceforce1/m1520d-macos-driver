@@ -121,7 +121,8 @@ bool lhpl_print_page(lhpl_write_fn write, void *context, const struct m1520d_med
     unsigned dpi, m1520d_paper_type_t paper_type, const unsigned char *bitmap)
 {
     if ((dpi != M1520D_BASE_DPI && dpi != M1520D_HIGH_DPI) ||
-        paper_type < M1520D_PAPER_PLAIN || paper_type > M1520D_PAPER_THICK)
+        (paper_type != M1520D_PAPER_LABELS &&
+         (paper_type < M1520D_PAPER_PLAIN || paper_type > M1520D_PAPER_THICK)))
         return false;
     unsigned width = m1520d_raster_width(media, dpi);
     unsigned height = media->raster_height;
