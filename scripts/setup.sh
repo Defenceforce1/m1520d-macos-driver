@@ -18,6 +18,8 @@ SCAN_SERVICE="gui/$UID_NUMBER/$SCAN_LABEL"
 SCAN_PLIST="$HOME/Library/LaunchAgents/$SCAN_LABEL.plist"
 SCAN_DATA="$DATA/scanner"
 SCAN_LOG="$DATA/scanner.log"
+SCAN_UUID=942ea7fe-284b-4c12-ad32-655e5a8924d1
+SCAN_APP="/System/Library/Image Capture/Devices/AirScanScanner.app"
 PDF_WORKFLOW="$HOME/Library/PDF Services/M1520D 本次打印.app"
 
 owns_pdf_workflow() {
@@ -51,7 +53,7 @@ install_pdf_workflow() (
 scanner_ready() {
     /usr/bin/curl --noproxy '*' -fsS --max-time 1 \
         http://127.0.0.1:18632/eSCL/ScannerCapabilities 2>/dev/null |
-        grep -q '942ea7fe-284b-4c12-ad32-655e5a8924d1'
+        grep -Fq "<scan:UUID>$SCAN_UUID</scan:UUID>"
 }
 
 install_scanner() (
@@ -99,7 +101,8 @@ install_scanner() (
     fi
     for attempt in 1 2 3 4 5; do
         if launchctl print "$SCAN_SERVICE" >/dev/null 2>&1 && scanner_ready; then
-            echo 'Scanner login service is running. Open Image Capture.'
+            configure_queue_scanner attach
+            echo 'Scanner login service is running. Open it from Printers & Scanners or Image Capture.'
             exit 0
         fi
         sleep 1
@@ -128,6 +131,36 @@ owns_queue() {
         *) return 1 ;;
     esac
 }
+
+configure_queue_scanner() (
+    owns_queue || exit 0
+    ppd="/etc/cups/ppd/$QUEUE.ppd"
+    uuid=$(printf '%s' "$SCAN_UUID" | tr '[:lower:]' '[:upper:]')
+    if [ "$1" = detach ]; then
+        grep -Fqx "*APScannerUUID: \"$uuid\"" "$ppd" 2>/dev/null || exit 0
+    elif [ ! -r "$ppd" ] || [ ! -d "$SCAN_APP" ]; then
+        echo 'The print queue or the macOS AirScan module is unavailable. You can scan in Image Capture.' >&2
+        exit 1
+    fi
+
+    # Keep CUPS-generated print capabilities and add the same scan metadata as macOS AirPrint setup.
+    staging=$(mktemp -d)
+    trap 'rm -rf "$staging"' EXIT
+    trap 'exit 1' HUP INT TERM
+    configured="$staging/m1520d.ppd"
+    if [ "$1" = attach ] &&
+        grep -Fqx "*APScannerUUID: \"$uuid\"" "$ppd" &&
+        grep -Fqx '*APICADriver: True' "$ppd" &&
+        grep -Fqx "*APScannerModulePath: \"$SCAN_APP\"" "$ppd"; then
+        exit 0
+    fi
+    sed '/^\*APScannerUUID:/d; /^\*APICADriver:/d; /^\*APScannerModulePath:/d' "$ppd" > "$configured"
+    if [ "$1" = attach ]; then
+        printf '*APScannerUUID: "%s"\n*APICADriver: True\n*APScannerModulePath: "%s"\n' \
+            "$uuid" "$SCAN_APP" >> "$configured"
+    fi
+    owns_queue && /usr/sbin/lpadmin -p "$QUEUE" -P "$configured"
+)
 
 save_print_settings() {
     target=$1
@@ -218,6 +251,8 @@ install)
     fi
     if [ -x "$ROOT/build/m1520d-scan-service" ] && [ -x "$ROOT/build/m1520d-capture" ]; then
         install_scanner
+    elif launchctl print "$SCAN_SERVICE" >/dev/null 2>&1 && scanner_ready; then
+        configure_queue_scanner attach
     fi
     ;;
 scan-install)
@@ -235,6 +270,7 @@ scan-status)
     fi
     ;;
 scan-uninstall)
+    configure_queue_scanner detach
     uninstall_scanner
     echo 'Removed the scanner login service.'
     ;;
