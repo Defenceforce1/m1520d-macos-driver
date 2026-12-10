@@ -85,9 +85,10 @@ static void collect(unsigned char *bytes, size_t length, void *opaque)
 }
 
 bool lhpl_print_page(lhpl_write_fn write, void *context, const struct m1520d_media *media,
-    unsigned dpi, const unsigned char *bitmap)
+    unsigned dpi, m1520d_paper_type_t paper_type, const unsigned char *bitmap)
 {
-    if (dpi != M1520D_BASE_DPI && dpi != M1520D_HIGH_DPI)
+    if ((dpi != M1520D_BASE_DPI && dpi != M1520D_HIGH_DPI) ||
+        paper_type < M1520D_PAPER_PLAIN || paper_type > M1520D_PAPER_THICK)
         return false;
     unsigned width = media->raster_width * (dpi / M1520D_BASE_DPI);
     unsigned height = media->raster_height;
@@ -101,7 +102,7 @@ bool lhpl_print_page(lhpl_write_fn write, void *context, const struct m1520d_med
         jbg85_enc_lineout(&encoder, current, row >= 1 ? current - stride : NULL,
             row >= 2 ? current - 2 * stride : NULL);
     }
-    unsigned char start[64] = {27, 'L', 'H', '@', 's', 'p', 2, 1};
+    unsigned char start[64] = {27, 'L', 'H', '@', 's', 'p', 2, (unsigned char)paper_type};
     store_le(start + 8, width, 4);
     store_le(start + 12, height, 4);
     store_le(start + 16, stride * height, 4);

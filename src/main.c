@@ -21,8 +21,15 @@
 
 static const char *spool_directory;
 
+static const char *const paper_types[] = {
+    [M1520D_PAPER_PLAIN - 1] = "stationery",
+    [M1520D_PAPER_RECYCLED - 1] = "stationery-recycled",
+    [M1520D_PAPER_THICK - 1] = "stationery-heavyweight",
+};
+
 struct raster_job {
     const struct m1520d_media *media;
+    m1520d_paper_type_t paper_type;
     unsigned char *bitmap;
     unsigned char *first_row;
     unsigned char tone[256];
@@ -62,6 +69,16 @@ static const struct m1520d_media *find_media(const pappl_media_col_t *requested)
     return NULL;
 }
 
+static m1520d_paper_type_t find_paper_type(const char *type)
+{
+    if (!type[0] || strcmp(type, "auto") == 0)
+        return M1520D_PAPER_PLAIN;
+    for (size_t i = 0; i < sizeof(paper_types) / sizeof(paper_types[0]); ++i)
+        if (strcmp(type, paper_types[i]) == 0)
+            return (m1520d_paper_type_t)(i + 1);
+    return 0;
+}
+
 static void read_page_settings(pappl_job_t *job, struct raster_job *state)
 {
     char filename[PATH_MAX];
@@ -98,11 +115,22 @@ static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
         papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unsupported paper size: %s", options->media.size_name);
         return false;
     }
+    m1520d_paper_type_t paper_type = find_paper_type(options->media.type);
+    if (paper_type == 0) {
+        papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unsupported paper type: %s", options->media.type);
+        return false;
+    }
+    bool duplex = options->sides != PAPPL_SIDES_ONE_SIDED;
+    if (duplex && paper_type == M1520D_PAPER_THICK) {
+        papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Thick paper supports one-sided printing only.");
+        return false;
+    }
     struct raster_job *state = calloc(1, sizeof(*state));
     if (state == NULL)
         return false;
     state->media = media;
-    state->duplex = options->sides != PAPPL_SIDES_ONE_SIDED;
+    state->paper_type = paper_type;
+    state->duplex = duplex;
     // The M1520D reverses the back-side feed for long-edge jobs.
     state->rotate_back = options->sides == PAPPL_SIDES_TWO_SIDED_LONG_EDGE;
     state->toner_save = options->print_quality == IPP_QUALITY_DRAFT;
@@ -266,7 +294,7 @@ static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
             if (ok && state->rotate_pages != rotate_back)
                 rotate_image(state);
             if (ok)
-                ok = lhpl_print_page(write_device, device, state->media, state->x_dpi, state->bitmap);
+                ok = lhpl_print_page(write_device, device, state->media, state->x_dpi, state->paper_type, state->bitmap);
         }
     }
     free(state->bitmap);
@@ -345,9 +373,11 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
     driver->num_media = (int)m1520d_media_count;
     for (size_t idx = 0; idx < m1520d_media_count; ++idx)
         driver->media[idx] = m1520d_media[idx].name;
-    driver->num_source = driver->num_type = driver->num_bin = 1;
+    driver->num_source = driver->num_bin = 1;
     driver->source[0] = "main";
-    driver->type[0] = "stationery";
+    driver->num_type = (int)(sizeof(paper_types) / sizeof(paper_types[0]));
+    for (int i = 0; i < driver->num_type; ++i)
+        driver->type[i] = paper_types[i];
     driver->bin[0] = "face-down";
     pappl_media_col_t *ready = &driver->media_ready[0];
     pwg_media_t *a4 = pwgMediaForPWG(m1520d_media[0].name);

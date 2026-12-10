@@ -13,6 +13,7 @@
 | A4 自动双面、短边翻转 | 实机验证，沿短边上下翻时背面正向 |
 | 图像旋转 180°、单面跳过空白页 | 在 macOS 队列和模拟 USB 上验证。长短边双面均保留空白页和原页序 |
 | A4、Letter、A5、A6、JIS B5、JIS B6、Executive、16K（185 × 260 mm） | A4 已实机验证，其余通过离线报文检查。16K 已通过模拟 USB 的 IPP 作业验证 |
+| 普通纸、再生纸、厚纸 | 在 macOS 队列和模拟 USB 上核对三种纸张类型。再生纸和厚纸的实际走纸仍待验证 |
 | 多份、草稿省粉 | 已实现。草稿使用此驱动自己的省粉处理。尚未完成实机验收 |
 | 逐份打印 | macOS 打印队列已验证两份多页作业，并核对了页序 |
 | 整体亮度、低／中／高灰阶浓度 | 已在 macOS 打印队列验证变亮、变暗、分段浓度和恢复默认 |
@@ -24,7 +25,7 @@
 
 自动双面适用于 A4 和 Letter。基础安装要求 macOS 27.2 或更新版本。此项目是社区驱动，适用机型为 M1520D。
 
-原厂选项中，再生纸和厚纸模式仍待实现。硒鼓百分比仍待核实。
+硒鼓百分比仍待核实。
 
 ## 扫描
 
@@ -65,6 +66,16 @@ lp -d Lenovo_M1520D_Native -o print-quality=5 document.pdf
 ```
 
 普通质量使用 600 × 600 dpi。驱动接受 1200 × 600 dpi 的 PWG Raster，也接受客户端生成的 1200 × 1200 dpi Apple Raster。处理 Apple Raster 时，驱动先合并相邻的两行，再做半色调处理，最终以 1200 × 600 dpi 送入打印机。实际输出分辨率依客户端提交的栅格数据决定。
+
+## 纸张类型
+
+更新后，在 macOS 打印面板的纸张类型中选择普通纸、再生纸或厚纸，并放入对应的纸。厚纸使用单面。普通纸和再生纸可在 A4 或 Letter 上自动双面打印。
+
+也可在终端选择纸张类型。下例使用厚纸单面打印。`Stationery` 表示普通纸，`StationeryRecycled` 表示再生纸。
+
+```sh
+lp -d Lenovo_M1520D_Native -o MediaType=StationeryHeavyweight -o sides=one-sided document.pdf
+```
 
 ## 亮度和灰阶浓度
 
@@ -133,7 +144,7 @@ make test test-status
 ipptool -t ipp://127.0.0.1:28631/ipp/print /usr/share/cups/ipptool/get-printer-attributes.test
 ```
 
-`tests/test_document.py` 可生成带页码标签的 A4 测试 PDF。`make test` 检查八种纸型在两档分辨率下的 LHPL 报文，以及亮度调节、各灰阶段和黑白端点。`make test-status` 检查 IEEE 1284 状态包解析、碳粉百分比和故障状态映射。
+`tests/test_document.py` 可生成带页码标签的 A4 测试 PDF。`make test` 检查纸张尺寸、类型和两档分辨率的 LHPL 报文，以及亮度调节、各灰阶段和黑白端点。`make test-status` 检查 IEEE 1284 状态包解析、碳粉百分比和故障状态映射。
 
 ## 源码来源和许可证
 

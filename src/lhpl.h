@@ -8,6 +8,12 @@
 #define M1520D_BASE_DPI 600u
 #define M1520D_HIGH_DPI 1200u
 
+typedef enum m1520d_paper_type {
+    M1520D_PAPER_PLAIN = 1,
+    M1520D_PAPER_RECYCLED = 2,
+    M1520D_PAPER_THICK = 3,
+} m1520d_paper_type_t;
+
 struct m1520d_media {
     const char *name;
     unsigned raster_width;
@@ -23,7 +29,7 @@ typedef bool (*lhpl_write_fn)(void *context, const void *data, size_t length);
 
 bool lhpl_start_job(lhpl_write_fn write, void *context, unsigned copies, bool duplex, unsigned dpi);
 bool lhpl_print_page(lhpl_write_fn write, void *context, const struct m1520d_media *media,
-    unsigned dpi, const unsigned char *bitmap);
+    unsigned dpi, m1520d_paper_type_t paper_type, const unsigned char *bitmap);
 bool lhpl_end_job(lhpl_write_fn write, void *context);
 
 #endif
