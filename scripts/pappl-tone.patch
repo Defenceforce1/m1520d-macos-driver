@@ -1,0 +1,60 @@
+diff --git a/pappl/job-process.c b/pappl/job-process.c
+index 01d27a9..7ccba94 100644
+--- a/pappl/job-process.c
++++ b/pappl/job-process.c
+@@ -358,7 +358,7 @@ papplJobCreatePrintOptions(
+       char	defname[128];		// xxx-default attribute
+ 
+       snprintf(defname, sizeof(defname), "%s-default", name);
+-      attr = ippFindAttribute(job->attrs, defname, IPP_TAG_ZERO);
++      attr = ippFindAttribute(printer->driver_attrs, defname, IPP_TAG_ZERO);
+     }
+ 
+     if (attr)
+diff --git a/pappl/printer-ipp.c b/pappl/printer-ipp.c
+index cbb1a11..bc72a0d 100644
+--- a/pappl/printer-ipp.c
++++ b/pappl/printer-ipp.c
+@@ -345,6 +345,9 @@ _papplPrinterCopyAttributesNoLock(
+   if (!ra || cupsArrayFind(ra, "printer-current-time"))
+     ippAddDate(client->response, IPP_TAG_PRINTER, "printer-current-time", ippTimeToDate(time(NULL)));
+ 
++  if ((!ra || cupsArrayFind(ra, "print-darkness-default")) && data->darkness_supported > 0)
++    ippAddInteger(client->response, IPP_TAG_PRINTER, IPP_TAG_INTEGER, "print-darkness-default", data->darkness_default);
++
+   if ((!ra || cupsArrayFind(ra, "printer-darkness-configured")) && data->darkness_supported > 0)
+     ippAddInteger(client->response, IPP_TAG_PRINTER, IPP_TAG_INTEGER, "printer-darkness-configured", data->darkness_configured);
+ 
+@@ -1155,7 +1158,7 @@ _papplPrinterSetAttributes(
+     {
+       intvalue = ippGetInteger(rattr, 0);
+ 
+-      if (intvalue < 0 || intvalue > 100 || !driver_data.darkness_supported)
++      if (intvalue < -100 || intvalue > 100 || !driver_data.darkness_supported)
+       {
+         papplClientRespondIPP(client, IPP_STATUS_ERROR_ATTRIBUTES_OR_VALUES, "Unsupported \"print-darkness-default\" value '%d'.", intvalue);
+         papplClientRespondIPPUnsupported(client, rattr);
+diff --git a/pappl/printer.c b/pappl/printer.c
+index 4b1aa31..077860e 100644
+--- a/pappl/printer.c
++++ b/pappl/printer.c
+@@ -516,9 +516,6 @@ papplPrinterCreate(
+   // print-content-optimize-supported
+   ippAddStrings(printer->attrs, IPP_TAG_PRINTER, IPP_CONST_TAG(IPP_TAG_KEYWORD), "print-content-optimize-supported", (int)(sizeof(print_content_optimize) / sizeof(print_content_optimize[0])), NULL, print_content_optimize);
+ 
+-  // print-processing-attributes-supported
+-  ippAddStrings(printer->attrs, IPP_TAG_PRINTER, IPP_CONST_TAG(IPP_TAG_KEYWORD), "print-processing-attributes-supported", (int)(sizeof(print_processing) / sizeof(print_processing[0])), NULL, print_processing);
+-
+   // print-quality-supported
+   ippAddIntegers(printer->attrs, IPP_TAG_PRINTER, IPP_TAG_ENUM, "print-quality-supported", (int)(sizeof(print_quality) / sizeof(print_quality[0])), print_quality);
+ 
+@@ -569,6 +566,9 @@ papplPrinterCreate(
+ 
+   ippDelete(driver_attrs);
+ 
++  if (!ippFindAttribute(printer->driver_attrs, "print-processing-attributes-supported", IPP_TAG_ZERO))
++    ippAddStrings(printer->attrs, IPP_TAG_PRINTER, IPP_CONST_TAG(IPP_TAG_KEYWORD), "print-processing-attributes-supported", (int)(sizeof(print_processing) / sizeof(print_processing[0])), NULL, print_processing);
++
+   // Add the printer to the system...
+   _papplSystemAddPrinter(system, printer, printer_id);
+ 

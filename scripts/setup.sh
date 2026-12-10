@@ -7,6 +7,8 @@ QUEUE=Lenovo_M1520D_Native
 PORT=18631
 URI="ipp://127.0.0.1:$PORT/ipp/print"
 DATA="$HOME/Library/Application Support/Lenovo M1520D Native"
+SPOOL="$DATA/spool"
+TONE="$SPOOL/tone.conf"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 SERVICE="gui/$UID_NUMBER/$LABEL"
 
@@ -66,7 +68,7 @@ install)
     plutil -insert ProgramArguments -array "$tmp_plist"
     plutil -insert ProgramArguments.0 -string "$DATA/m1520d-printer" "$tmp_plist"
     plutil -insert ProgramArguments.1 -string "$mode" "$tmp_plist"
-    plutil -insert ProgramArguments.2 -string "$DATA/spool" "$tmp_plist"
+    plutil -insert ProgramArguments.2 -string "$SPOOL" "$tmp_plist"
     plutil -insert ProgramArguments.3 -string "$PORT" "$tmp_plist"
     plutil -insert RunAtLoad -bool YES "$tmp_plist"
     plutil -insert KeepAlive -bool YES "$tmp_plist"
@@ -117,5 +119,32 @@ status)
         $1 == "marker-levels" { print "Black toner: " $4 "%" }
     '
     ;;
-*) echo "Usage: $0 [install [--airprint]|status|uninstall]" >&2; exit 2 ;;
+tone)
+    if [ "$#" -eq 1 ]; then
+        if [ -f "$TONE" ]; then cat "$TONE"; else printf '0 0 0 0\n'; fi
+        exit 0
+    fi
+    if [ "$#" -ne 5 ]; then
+        echo "Usage: $0 tone [darkness low-density mid-density high-density]" >&2
+        exit 2
+    fi
+    case "$2" in
+        -[0-9]|-[0-9][0-9]|-100|[0-9]|[0-9][0-9]|100) ;;
+        *) echo 'Darkness must be an integer between -100 and 100.' >&2; exit 2 ;;
+    esac
+    for level in "$3" "$4" "$5"; do
+        case "$level" in
+            -[1-3]|[0-3]) ;;
+            *) echo 'Each density must be an integer between -3 and 3.' >&2; exit 2 ;;
+        esac
+    done
+    umask 077
+    mkdir -p "$SPOOL"
+    tmp_tone=$(mktemp "$TONE.XXXXXX")
+    trap 'rm -f "$tmp_tone"' EXIT HUP INT TERM
+    printf '%s %s %s %s\n' "$2" "$3" "$4" "$5" > "$tmp_tone"
+    mv -f "$tmp_tone" "$TONE"
+    echo 'Tone settings saved for new print jobs.'
+    ;;
+*) echo "Usage: $0 [install [--airprint]|status|tone|uninstall]" >&2; exit 2 ;;
 esac

@@ -1,6 +1,8 @@
 #include "lhpl.h"
+#include "tone.h"
 #include "usb.h"
 
+#include <cups/cups.h>
 #include <cups/pwg.h>
 #include <errno.h>
 #include <stdio.h>
@@ -14,10 +16,13 @@
 #define DRIVER "lenovo-m1520d"
 #define AIRPRINT_NAME MODEL " (AirPrint)"
 
+static const char *spool_directory;
+
 struct raster_job {
     const struct m1520d_media *media;
     unsigned char *bitmap;
     unsigned char *first_row;
+    unsigned char tone[256];
     unsigned x_dpi;
     unsigned row_scale;
     unsigned stride;
@@ -73,6 +78,25 @@ static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
         free(state);
         return false;
     }
+    m1520d_tone_settings_t tone_settings = {0};
+    if (!m1520d_read_tone_settings(spool_directory, &tone_settings))
+        papplLogJob(job, PAPPL_LOGLEVEL_WARN, "Invalid tone.conf. Using neutral local tone settings.");
+    for (size_t i = 0; i < M1520D_TONE_BANDS; ++i) {
+        const char *value = cupsGetOption(m1520d_tone_names[i], options->num_vendor, options->vendor);
+        if (value != NULL) {
+            char *end;
+            long level = strtol(value, &end, 10);
+            if (end == value || *end != '\0' || level < -3 || level > 3) {
+                papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "%s must be between -3 and 3.", m1520d_tone_names[i]);
+                free(state);
+                return false;
+            }
+            int total = tone_settings.density[i] + (int)level;
+            tone_settings.density[i] = total < -3 ? -3 : total > 3 ? 3 : total;
+        }
+    }
+    int darkness = tone_settings.darkness + options->print_darkness + 2 * (options->darkness_configured - 50);
+    m1520d_build_tone_curve(state->tone, darkness, tone_settings.density);
     papplJobSetData(job, state);
     return true;
 }
@@ -149,6 +173,7 @@ static bool raster_line(pappl_job_t *job, pappl_pr_options_t *options,
         // Apple Raster delivers square pixels. Average vertical pairs before halftoning.
         if (state->row_scale == 2)
             value = (value + state->first_row[x] + 1) / 2;
+        value = black_space ? state->tone[value] : 255u - state->tone[255u - value];
         unsigned threshold = thresholds[source % 16];
         bool black = value == 255u - white ||
             (value != white && (black_space ? value > threshold : value <= threshold));
@@ -247,6 +272,10 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
     driver->kind = PAPPL_KIND_DOCUMENT;
     driver->ppm = 22;
     driver->quality_default = IPP_QUALITY_NORMAL;
+    driver->darkness_supported = 50;
+    driver->num_vendor = M1520D_TONE_BANDS;
+    for (size_t i = 0; i < M1520D_TONE_BANDS; ++i)
+        driver->vendor[i] = m1520d_tone_names[i];
     driver->color_supported = driver->color_default = PAPPL_COLOR_MODE_MONOCHROME;
     driver->raster_types = PAPPL_PWG_RASTER_TYPE_BLACK_1 | PAPPL_PWG_RASTER_TYPE_SGRAY_8;
     driver->force_raster_type = PAPPL_PWG_RASTER_TYPE_NONE;
@@ -277,7 +306,20 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
     ready->left_margin = ready->right_margin = MARGIN_100TH_MM;
     ready->top_margin = ready->bottom_margin = MARGIN_100TH_MM;
     driver->media_default = *ready;
-    *attributes = NULL;
+    *attributes = ippNew();
+    if (*attributes == NULL)
+        return false;
+    for (size_t i = 0; i < M1520D_TONE_BANDS; ++i) {
+        char name[64];
+        snprintf(name, sizeof(name), "%s-default", m1520d_tone_names[i]);
+        ippAddInteger(*attributes, IPP_TAG_PRINTER, IPP_TAG_INTEGER, name, 0);
+        snprintf(name, sizeof(name), "%s-supported", m1520d_tone_names[i]);
+        ippAddRange(*attributes, IPP_TAG_PRINTER, name, -3, 3);
+    }
+    const char *processing[] = {"print-color-mode", "print-content-optimize", "print-darkness", "printer-resolution",
+        m1520d_tone_names[0], m1520d_tone_names[1], m1520d_tone_names[2]};
+    ippAddStrings(*attributes, IPP_TAG_PRINTER, IPP_TAG_KEYWORD, "print-processing-attributes-supported",
+        sizeof(processing) / sizeof(processing[0]), NULL, processing);
     return true;
 }
 
@@ -297,6 +339,7 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     umask(0077);
+    spool_directory = argv[2];
     if (mkdir(argv[2], 0700) != 0 && errno != EEXIST) {
         perror("spool directory");
         return EXIT_FAILURE;

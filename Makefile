@@ -6,7 +6,7 @@ PAPPL = $(DEPS)/pappl
 USB = $(DEPS)/libusb-1.0.30
 SSL = $(DEPS)/openssl-3.5.10
 LIBRARIES = $(PAPPL)/pappl/libpappl.a $(USB)/libusb/.libs/libusb-1.0.a $(SSL)/libssl.a $(SSL)/libcrypto.a
-SOURCES = src/main.c src/lhpl.c src/usb.c src/printer-status.c vendor/jbig/jbig85.c vendor/jbig/jbig_ar.c
+SOURCES = src/main.c src/lhpl.c src/tone.c src/usb.c src/printer-status.c vendor/jbig/jbig85.c vendor/jbig/jbig_ar.c
 FRAMEWORKS = -framework AppKit -framework CoreFoundation -framework SystemConfiguration \
              -framework IOKit -framework Security
 
@@ -16,7 +16,7 @@ all: build/m1520d-printer
 deps:
 	MACOSX_DEPLOYMENT_TARGET=$(TARGET) ./scripts/build-deps.sh '$(DEPS)'
 
-build/m1520d-printer: $(SOURCES) src/lhpl.h src/usb.h src/printer-status.h $(LIBRARIES)
+build/m1520d-printer: $(SOURCES) src/lhpl.h src/tone.h src/usb.h src/printer-status.h $(LIBRARIES)
 	mkdir -p build
 	$(CC) $(CFLAGS) -I'$(PAPPL)' -I'$(USB)/libusb' -Ivendor/jbig $(SOURCES) \
 	    $(foreach library,$(LIBRARIES),'$(library)') -lcups -lpam -lz $(FRAMEWORKS) -o $@
@@ -25,8 +25,13 @@ build/test-lhpl: tests/test_lhpl.c src/lhpl.c vendor/jbig/jbig85.c vendor/jbig/j
 	mkdir -p build
 	$(CC) $(CFLAGS) -Isrc -Ivendor/jbig $^ -o $@
 
-test: build/test-lhpl
+build/test-tone: tests/test_tone.c src/tone.c src/tone.h
+	mkdir -p build
+	$(CC) $(CFLAGS) -Isrc $(filter %.c,$^) -o $@
+
+test: build/test-lhpl build/test-tone
 	./build/test-lhpl
+	./build/test-tone
 
 build/test-printer-status: tests/test_printer_status.c src/printer-status.c src/printer-status.h
 	mkdir -p build
