@@ -23,7 +23,7 @@ struct SettingsApp: App {
         Window("M1520D 本次打印", id: "print-job") {
             PrintJobView(model: jobModel)
         }
-        .defaultSize(width: 520, height: 640)
+        .defaultSize(width: 880, height: 645)
         .defaultLaunchBehavior(.suppressed)
 
         Window("M1520D 多页扫描", id: "multipage-scan") {

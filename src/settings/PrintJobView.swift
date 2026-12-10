@@ -77,7 +77,7 @@ struct JobPaper: Hashable {
 @MainActor
 final class PrintJobModel: ObservableObject {
     @Published private(set) var file: URL?
-    @Published private(set) var pageCount = 0
+    @Published private(set) var previewDocument: PDFDocument?
     @Published var paper = JobPaper.sizes[0]
     @Published private(set) var documentPaper = JobPaper.sizes[0]
     @Published var stock = "Stationery"
@@ -109,8 +109,7 @@ final class PrintJobModel: ObservableObject {
 
     func select(_ url: URL, keepLocalCopy: Bool = false) {
         guard !busy else { return }
-        file = nil
-        workspace = nil
+        clearDocument()
         guard let document = PDFDocument(url: url), !document.isLocked, document.pageCount > 0 else {
             message = "无法打开此 PDF。请检查文件是否完整、是否需要密码。"
             return
@@ -122,14 +121,15 @@ final class PrintJobModel: ObservableObject {
                 try FileManager.default.copyItem(at: url, to: saved)
                 file = saved
                 workspace = temporary
+                previewDocument = PDFDocument(url: saved)
             } catch {
                 message = "无法保留打印窗口传来的 PDF。\(error.localizedDescription)"
                 return
             }
         } else {
             file = url
+            previewDocument = document
         }
-        pageCount = document.pageCount
         documentPaper = JobPaper.forDocument(document)
         paper = documentPaper
         stock = "Stationery"
@@ -185,8 +185,7 @@ final class PrintJobModel: ObservableObject {
                     printWorkspace = temporary
                 case .allBlank:
                     message = "已跳过全部空白页。"
-                    self.file = nil
-                    workspace = nil
+                    clearDocument()
                     return
                 }
             }
@@ -197,11 +196,16 @@ final class PrintJobModel: ObservableObject {
             ])
             let skipped = removed > 0 ? "已跳过 \(removed) 页空白。 " : ""
             message = skipped + "已提交到打印队列。\(reply)"
-            self.file = nil
-            workspace = nil
+            clearDocument()
         } catch {
             message = "无法提交打印。\(error.localizedDescription)"
         }
+    }
+
+    private func clearDocument() {
+        previewDocument = nil
+        file = nil
+        workspace = nil
     }
 
     private func skipBlankBeforeSubmitting() async -> Bool {
@@ -218,43 +222,110 @@ final class PrintJobModel: ObservableObject {
 @MainActor
 struct PrintJobView: View {
     @ObservedObject var model: PrintJobModel
+    @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
         VStack(spacing: 0) {
-            Form {
-                Section("文稿") {
-                    LabeledContent(model.file?.lastPathComponent ?? "尚未选择 PDF") {
-                        Button("选择 PDF…") { model.choosePDF() }
+            HSplitView {
+                documentPreview.frame(minWidth: 280, idealWidth: 390, maxWidth: .infinity)
+                printOptions.frame(minWidth: 410, idealWidth: 466, maxWidth: .infinity)
+            }
+            Divider()
+            HStack {
+                if model.busy { ProgressView().controlSize(.small) }
+                Text(model.message)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                Spacer()
+                Button("关闭") { dismissWindow(id: "print-job") }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(model.busy)
+                Button("打印") { Task { await model.submit() } }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.file == nil || model.busy)
+            }
+            .padding(16)
+        }
+        .frame(minWidth: 710, minHeight: 490)
+        .onChange(of: model.canDuplex) { if !model.canDuplex { model.sides = "one-sided" } }
+    }
+
+    private var documentPreview: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.file?.lastPathComponent ?? "尚未选择 PDF")
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if let document = model.previewDocument {
+                        Text("\(document.pageCount) 页")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
-                    if model.file != nil { Text("\(model.pageCount) 页").foregroundStyle(.secondary) }
                 }
-                Section("介质与质量") {
-                    Picker("纸张大小", selection: $model.paper) {
-                        ForEach(model.papers, id: \.self) { Text($0.title).tag($0) }
+                Spacer()
+                Button("选择 PDF…") { model.choosePDF() }
+                    .disabled(model.busy)
+            }
+            .padding(14)
+
+            Divider()
+            if let document = model.previewDocument {
+                PrintPDFPreview(document: document)
+                    .id(ObjectIdentifier(document))
+            } else {
+                ContentUnavailableView("PDF 预览", systemImage: "doc")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private var printOptions: some View {
+        Form {
+            Section {
+                LabeledContent("打印机", value: "Lenovo M1520D (Native)")
+                LabeledContent("份数") {
+                    Stepper(value: $model.copies, in: 1...99) {
+                        Text(model.copies.formatted())
+                            .monospacedDigit()
+                            .accessibilityLabel("份数")
+                            .accessibilityValue(model.copies.formatted())
                     }
+                    .fixedSize()
+                }
+                Picker("双面", selection: $model.sides) {
+                    Text("单面").tag("one-sided")
+                    Text("沿长边翻转").tag("two-sided-long-edge")
+                    Text("沿短边翻转").tag("two-sided-short-edge")
+                }
+                .disabled(!model.canDuplex)
+                .help("自动双面适用于 A4 或 Letter 的普通纸和再生纸。")
+                Picker("纸张大小", selection: $model.paper) {
+                    ForEach(model.papers, id: \.self) { Text($0.title).tag($0) }
+                }
+                Picker("打印质量", selection: $model.quality) {
+                    Text("草稿").tag(3)
+                    Text("普通").tag(4)
+                    Text("高").tag(5)
+                }
+            }
+            Section {
+                DisclosureGroup("介质与省粉") {
                     Picker("纸张类型", selection: $model.stock) {
                         Text("普通纸").tag("Stationery")
                         Text("再生纸").tag("StationeryRecycled")
                         Text("厚纸").tag("StationeryHeavyweight")
                         Text("标签纸").tag("Labels")
                     }
-                    Picker("打印质量", selection: $model.quality) {
-                        Text("草稿").tag(3)
-                        Text("普通").tag(4)
-                        Text("高").tag(5)
-                    }
-                    Stepper("份数 \(model.copies)", value: $model.copies, in: 1...99)
-                    Picker("双面", selection: $model.sides) {
-                        Text("单面").tag("one-sided")
-                        Text("沿长边翻转").tag("two-sided-long-edge")
-                        Text("沿短边翻转").tag("two-sided-short-edge")
-                    }
-                    .disabled(!model.canDuplex)
-                }
-                Section("M1520D 选项") {
                     overridePicker("省粉", selection: $model.toner)
+                }
+                DisclosureGroup("布局与纸张处理") {
                     overridePicker("旋转图像 180°", selection: $model.rotate)
                     overridePicker("单面跳过空白页", selection: $model.skipBlank)
+                }
+                DisclosureGroup("亮度与灰阶") {
                     Toggle("调整本次色调", isOn: $model.overrideTone)
                     if model.overrideTone {
                         Stepper("亮度 \(-model.tone.darkness)", value: Binding(
@@ -265,26 +336,57 @@ struct PrintJobView: View {
                     }
                 }
             }
-            .formStyle(.grouped)
-            .disabled(model.busy)
-            Divider()
-            HStack {
-                if model.busy { ProgressView().controlSize(.small) }
-                Text(model.message).font(.subheadline)
-                Spacer()
-                Button("打印") { Task { await model.submit() } }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(model.file == nil || model.busy)
-            }
-            .padding(16)
         }
-        .frame(minWidth: 450, minHeight: 480)
-        .onChange(of: model.canDuplex) { if !model.canDuplex { model.sides = "one-sided" } }
+        .formStyle(.grouped)
+        .disabled(model.busy)
     }
 
     private func overridePicker(_ label: String, selection: Binding<JobOverride>) -> some View {
         Picker(label, selection: selection) {
             ForEach(JobOverride.allCases, id: \.self) { Text($0.label).tag($0) }
+        }
+    }
+}
+
+private struct PrintPDFPreview: View {
+    let document: PDFDocument
+    @StateObject private var page = Page()
+
+    private final class Page: ObservableObject {
+        @Published var index = 0
+        @Published var thumbnail: NSImage?
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            GeometryReader { available in
+                if let thumbnail = page.thumbnail {
+                    Image(nsImage: thumbnail)
+                        .resizable()
+                        .scaledToFit()
+                        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+                        .frame(width: available.size.width, height: available.size.height)
+                        .accessibilityLabel("PDF 第 \(page.index + 1) 页预览")
+                }
+            }
+            if document.pageCount > 1 {
+                HStack(spacing: 12) {
+                    Button { page.index -= 1 } label: { Label("上一页", systemImage: "chevron.left") }
+                        .disabled(page.index == 0)
+                    Text("\(page.index + 1) / \(document.pageCount)")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Button { page.index += 1 } label: { Label("下一页", systemImage: "chevron.right") }
+                        .disabled(page.index + 1 == document.pageCount)
+                }
+                .labelStyle(.iconOnly)
+            }
+        }
+        .padding(16)
+        .task(id: page.index) {
+            page.thumbnail = document.page(at: page.index)?.thumbnail(
+                of: CGSize(width: 1050, height: 1400), for: .cropBox
+            )
         }
     }
 }
