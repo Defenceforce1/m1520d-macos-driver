@@ -313,6 +313,15 @@ static bool page_is_blank(const struct raster_job *state)
     return true;
 }
 
+static void report_usb_error(pappl_job_t *job)
+{
+    if (papplJobIsCanceled(job))
+        return;
+    papplJobSetReasons(job, PAPPL_JREASON_ABORTED_BY_SYSTEM | PAPPL_JREASON_ERRORS_DETECTED,
+        PAPPL_JREASON_NONE);
+    papplJobSetMessage(job, "USB transfer interrupted. Check the printed pages before submitting again.");
+}
+
 static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
     pappl_device_t *device, unsigned page)
 {
@@ -333,9 +342,16 @@ static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
             bool rotate_back = state->rotate_back && page % 2 == 1;
             if (ok && state->rotate_pages != rotate_back)
                 rotate_image(state);
-            if (ok)
+            if (ok) {
                 ok = lhpl_print_page(write_device, device, state->media, state->x_dpi, state->paper_type, state->bitmap);
+                // PAPPL may buffer small writes. Count the page only after the USB transfer.
+                papplDeviceFlush(device);
+            }
         }
+    }
+    if (state->started && m1520d_usb_failed(device)) {
+        report_usb_error(job);
+        ok = false;
     }
     free(state->bitmap);
     state->bitmap = NULL;
@@ -349,10 +365,16 @@ static bool end_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_
 {
     (void)options;
     struct raster_job *state = papplJobGetData(job);
-    bool ok = !m1520d_usb_failed(device) &&
-        (!state->started || lhpl_end_job(write_device, device));
-    papplDeviceFlush(device);
-    ok = ok && !state->failed && !m1520d_usb_failed(device);
+    bool ok = true;
+    if (state->started) {
+        ok = !m1520d_usb_failed(device) && lhpl_end_job(write_device, device);
+        papplDeviceFlush(device);
+        if (m1520d_usb_failed(device)) {
+            report_usb_error(job);
+            ok = false;
+        }
+    }
+    ok = ok && !state->failed;
     free(state->bitmap);
     free(state->first_row);
     free(state);

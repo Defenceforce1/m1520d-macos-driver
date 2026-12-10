@@ -12,7 +12,7 @@
 | A4 自动双面、长边翻转 | 实机验证，正反面方向正常 |
 | A4 自动双面、短边翻转 | 实机验证，沿短边上下翻时背面正向 |
 | 图像旋转 180°、单面跳过空白页 | 在 macOS 队列和模拟 USB 上验证。长短边双面均保留空白页和原页序 |
-| A4、Letter、A5、A6、JIS B5、JIS B6、Executive、16K（185 × 260 mm） | A4 已实机验证，其余通过离线报文检查。16K 已通过模拟 USB 的 IPP 作业验证 |
+| A4、Letter、A5、A6、JIS B5、JIS B6、Executive、16K（185 × 260 mm） | A4 已实机验证。八种纸型均通过模拟 USB 的 IPP 栅格测试，两档分辨率的报文尺寸与原厂驱动一致，距纸边 6 mm 的标记可保留 |
 | 普通纸、再生纸、厚纸 | 在 macOS 队列和模拟 USB 上核对三种纸张类型。再生纸和厚纸的实际走纸仍待验证 |
 | 多份、草稿、独立省粉开关 | 省粉可与普通或高质量打印组合。实心黑块的栅格点覆盖率已对照原厂驱动验证 |
 | 逐份打印 | macOS 打印队列已验证两份多页作业，并核对了页序 |
@@ -80,7 +80,9 @@
 
 打印服务先把系统提交的 Apple Raster 或 PWG Raster 保存到本机队列，最多同时保留八个活动作业。USB 断开时可继续接收任务，接回后会自动发送。设备报告缺纸、进纸失败、卡纸或开盖时，尚未送进 USB 的任务会等待设备恢复。在等待时也可从打印队列取消任务。停止打印服务时会清理在该次运行中暂存的文件。
 
-补纸后如果设备仍提示进纸故障，可按机身「开始」键一次。实机测试中，按键后先前已交给打印机的测试页和 Mac 队列里等待的测试页各出了一张。空托盘可能直到开始进纸时才报错，先看恢复后的出纸情况再补打。USB 中途断开后，如果传输失败，可核对已印页再重打。[联想 M1520D 用户手册，第 82 页](https://pro.lenovoimage.com/Manuals/M100_Series_Manuals_20210518102743.pdf#page=87)
+补纸后如果设备仍提示进纸故障，可按机身「开始」键一次。实机测试中，按键后先前已交给打印机的测试页和 Mac 队列里等待的测试页各出了一张。空托盘可能直到开始进纸时才报错，先看恢复后的出纸情况再补打。[联想 M1520D 用户手册，第 82 页](https://pro.lenovoimage.com/Manuals/M100_Series_Manuals_20210518102743.pdf#page=87)
+
+每页的 USB 传输完成后才增加队列计数。传输中断时，队列报告 USB 错误并保留已传输页数，重连后继续下一份作业。已开始传输的任务请核对纸上的页码后按需重打。已用模拟 USB 核对第一页中断时计零页、第二页中断时计一页。
 
 如果 macOS 拦截下载的预编译程序，可以从源码在本机编译。安装脚本在当前用户的 `Library/Application Support/Lenovo M1520D Native` 目录保存服务日志。
 
@@ -198,8 +200,8 @@ ipptool -t ipp://127.0.0.1:28631/ipp/print /usr/share/cups/ipptool/get-printer-a
 社区 ZIP 中的应用使用临时签名。要制作正式签名的 DMG，准备有效的 Developer ID Application 签名证书，以及通过 `xcrun notarytool store-credentials` 保存在钥匙串的公证配置。对解压后的完整安装包运行以下命令，输出路径放在安装包目录之外。
 
 ```sh
-./scripts/notarize-release.sh ./m1520d-macos-driver-0.15.0-arm64 \
-  ./m1520d-macos-driver-0.15.0-arm64.dmg \
+./scripts/notarize-release.sh ./m1520d-macos-driver-0.15.1-arm64 \
+  ./m1520d-macos-driver-0.15.1-arm64.dmg \
   'Developer ID Application: Your Name (TEAMID)' m1520d-notary
 ```
 
