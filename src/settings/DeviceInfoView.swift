@@ -43,7 +43,7 @@ final class DeviceInfoModel: ObservableObject {
 
     var message: String {
         if busy { return "正在读取设备信息…" }
-        if failed { return "无法读取设备信息，请重新解压安装包后再试。" }
+        if failed { return "暂时无法读取。等设备空闲后可再刷新。" }
         return info?.statusMessage ?? ""
     }
 
@@ -83,6 +83,21 @@ struct DeviceInfoSection: View {
                 Spacer()
                 Button("刷新设备信息") { Task { await model.refresh() } }
                     .disabled(model.busy)
+            }
+            DisclosureGroup("设备维护") {
+                LabeledContent("打印配置页") {
+                    Text("设备就绪时，在 1 秒内按电源键 3 次。")
+                }
+                LabeledContent("更换耗材后复位") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("设备待机时打开上盖。")
+                        Text("换碳粉盒后，在 1 秒内按电源键 2 次。")
+                        Text("换硒鼓后，在 2 秒内按电源键 5 次。")
+                        Text("合盖后等设备回到待机，再刷新设备信息。")
+                    }
+                }
+                Link("联想 M1520D 用户手册",
+                     destination: URL(string: "https://pro.lenovoimage.com/Manuals/M100_Series_Manuals_20210518102743.pdf#page=87")!)
             }
         }
         .task { await model.refresh() }

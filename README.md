@@ -8,7 +8,7 @@
 | --- | --- |
 | macOS 27.3、M4 Mac、USB | 实机验证 |
 | A4 黑白单面、600 × 600 dpi | 实机验证 |
-| 1200 × 600 dpi 高质量打印 | macOS 打印队列、模拟 USB 和实机 USB 传输已验证。样张仍待核对 |
+| 1200 × 600 dpi 高质量打印 | 已在实机输出线条样张。用 600 dpi 回扫确认两组较粗线条的间距和位置 |
 | A4 自动双面、长边翻转 | 实机验证，正反面方向正常 |
 | A4 自动双面、短边翻转 | 实机验证，沿短边上下翻时背面正向 |
 | 图像旋转 180°、单面跳过空白页 | 在 macOS 队列和模拟 USB 上验证。长短边双面均保留空白页和原页序 |
@@ -24,7 +24,7 @@
 | AirPrint 局域网打印 | iPhone 实机发现并打印一页。Apple Raster 双面报文已用模拟 USB 验证 |
 | 「图像捕捉」平板扫描、A4、灰度或彩色、150／300／600 dpi | 灰度 150、300 dpi 和彩色 600 dpi 已实机验证。六种组合均通过模拟 USB 测试 |
 | 黑白文稿和 PNG | 黑白文稿、彩色 PNG 和原有 JPEG 路径通过模拟 USB 和 eSCL 测试。已通过 ImageCaptureCore 保存黑白 PNG 和单页 PDF |
-| 原生多页扫描和 PDF | 在 Mac 上逐页扫描、预览、排序、删除和导出 A4 PDF。多页流程已通过模拟 USB 验证 |
+| 原生多页扫描和 PDF | 在 Mac 上逐页扫描、预览、排序、删除和导出 A4 PDF。已在实机采集、调整页序并导出两页 |
 | macOS 28 | 目标系统。待正式版本可用后验证 |
 
 自动双面适用于 A4 和 Letter。基础安装要求 macOS 27.2 或更新版本。此项目是社区驱动，适用机型为 M1520D。
@@ -82,6 +82,8 @@
 解压安装包后，双击 **M1520D-Settings.app**。窗口按「图像质量」「色彩平衡」「布局与纸张处理」分组。灰阶预览使用与驱动相同的亮度和浓度曲线。在相应分组点按保存，后续作业会读取新值，无需重启服务。
 
 窗口顶部的「设备信息」直接从 USB 读取黑色碳粉、硒鼓剩余寿命和设备累计打印页数，无需安装打印队列。双面打印按面计数，设备可能在作业送达后稍晚更新计数。等机器出纸后可点「刷新设备信息」查询。暂时读不到的值显示为「—」。
+
+展开「设备维护」可查看如何用机身按键打印配置页和复位新耗材。通过软件复位和设置休眠时间仍待实机验证。[联想 M1520D 用户手册，第 82 页](https://pro.lenovoimage.com/Manuals/M100_Series_Manuals_20210518102743.pdf#page=87)
 
 从原来的系统打印面板提交文稿，并在「介质和质量」和「布局」中选择纸张、打印质量和双面。终端命令 `tone`、`pages`、`toner` 与设置窗口使用同一份配置，各分组可独立保存。[Apple 打印面板说明](https://support.apple.com/zh-cn/guide/mac-help/-mh26678/mac)
 
@@ -157,6 +159,8 @@ lp -d Lenovo_M1520D_Native -n 2 -o Collate=True \
 保持连接打印机的 Mac 登录且未睡眠。局域网客户端可直接提交打印，适合在受信任的局域网中开启。
 运行 `./scripts/setup.sh install` 可切回仅本机打印。扫描继续通过 Mac 自带的「图像捕捉」使用。
 
+同一台 Mac 向 AirPrint 服务提交两次相同的单页 600 dpi 作业，IPP 响应均约 0.1 秒。设备累计页数分别在首张约 24 秒和紧接着一张约 9 秒时读到更新。这是设备计数变化的时间，手机渲染、网络上传和纸张落入出纸托盘的时间需另行测量。
+
 ## 构建和验证
 
 在 Apple 芯片 Mac 上安装 Xcode 命令行工具后，在项目目录运行：
@@ -181,6 +185,18 @@ ipptool -t ipp://127.0.0.1:28631/ipp/print /usr/share/cups/ipptool/get-printer-a
 ```
 
 `tests/test_document.py` 可生成带页码标签的 A4 测试 PDF。`make test` 检查纸张尺寸、类型和两档分辨率的 LHPL 报文，以及亮度调节、各灰阶段和黑白端点。`make test-status` 检查 IEEE 1284 状态报文中的故障、碳粉与硒鼓百分比、累计打印页数和缺失字段。运行 `./build/m1520d-device-info` 可直接读取 JSON，其中 `-1` 表示设备未提供该数值。
+
+## 正式分发
+
+社区 ZIP 中的应用使用临时签名。要制作正式签名的 DMG，准备有效的 Developer ID Application 签名证书，以及通过 `xcrun notarytool store-credentials` 保存在钥匙串的公证配置。对解压后的完整安装包运行以下命令，输出路径放在安装包目录之外。
+
+```sh
+./scripts/notarize-release.sh ./m1520d-macos-driver-0.14.0-arm64 \
+  ./m1520d-macos-driver-0.14.0-arm64.dmg \
+  'Developer ID Application: Your Name (TEAMID)' m1520d-notary
+```
+
+脚本为应用、内置工具和独立可执行文件签名，提交 DMG 公证，贴附并验证票据。Apple 接受公证后才生成目标文件。[Apple 公证文档](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
 
 ## 源码来源和许可证
 
