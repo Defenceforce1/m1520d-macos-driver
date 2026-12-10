@@ -34,34 +34,44 @@ static unsigned char checksum(const unsigned char *frame)
     return result;
 }
 
+static void check_page(const struct m1520d_media *paper, unsigned dpi)
+{
+    unsigned width = paper->raster_width * (dpi == M1520D_HIGH_DPI ? 2 : 1);
+    size_t bytes = (size_t)(width / 8) * paper->raster_height;
+    unsigned char *bitmap = calloc(1, bytes);
+    assert(bitmap != NULL);
+    bitmap[101] = 0x80;
+    struct output output = {0};
+    assert(lhpl_start_job(write_output, &output, 2, true, dpi));
+    assert(strstr((const char *)output.data, "@PJL SET DUPLEX=ON\r\n") != NULL);
+    assert(strstr((const char *)output.data, "@PJL SET COPIES=2\r\n") != NULL);
+    char resolution[48];
+    snprintf(resolution, sizeof(resolution), "@PJL SET RESOLUTION=%u\r\n", dpi);
+    assert(strstr((const char *)output.data, resolution) != NULL);
+    assert(checksum(output.data + output.size - 64) == 0);
+    size_t page = output.size;
+    assert(lhpl_print_page(write_output, &output, paper, dpi, bitmap));
+    const unsigned char *header = output.data + page;
+    assert(memcmp(header, "\033LH@sp", 6) == 0 && checksum(header) == 0);
+    assert(get_le(header + 8) == width);
+    assert(get_le(header + 12) == paper->raster_height);
+    assert(get_le(header + 16) == bytes);
+    assert((get_le(header + 42) & 0xffffu) == dpi);
+    uint32_t encoded_size = get_le(header + 20);
+    assert(encoded_size == get_le(header + 24) && encoded_size >= 20);
+    assert(page + 128 + encoded_size == output.size);
+    const unsigned char *footer = header + 64 + encoded_size;
+    assert(memcmp(footer, "\033LH@ep", 6) == 0 && checksum(footer) == 0);
+    assert(lhpl_end_job(write_output, &output));
+    free(bitmap);
+}
+
 int main(void)
 {
     for (size_t media = 0; media < m1520d_media_count; ++media) {
-        const struct m1520d_media *paper = &m1520d_media[media];
-        size_t bytes = (size_t)(paper->raster_width / 8) * paper->raster_height;
-        unsigned char *bitmap = calloc(1, bytes);
-        assert(bitmap != NULL);
-        bitmap[101] = 0x80;
-        struct output output = {0};
-        assert(lhpl_start_job(write_output, &output, 2, true, 600));
-        assert(strstr((const char *)output.data, "@PJL SET DUPLEX=ON\r\n") != NULL);
-        assert(strstr((const char *)output.data, "@PJL SET COPIES=2\r\n") != NULL);
-        assert(checksum(output.data + output.size - 64) == 0);
-        size_t page = output.size;
-        assert(lhpl_print_page(write_output, &output, paper, 600, bitmap));
-        const unsigned char *header = output.data + page;
-        assert(memcmp(header, "\033LH@sp", 6) == 0 && checksum(header) == 0);
-        assert(get_le(header + 8) == paper->raster_width);
-        assert(get_le(header + 12) == paper->raster_height);
-        assert(get_le(header + 16) == bytes);
-        uint32_t encoded_size = get_le(header + 20);
-        assert(encoded_size == get_le(header + 24) && encoded_size >= 20);
-        assert(page + 128 + encoded_size == output.size);
-        const unsigned char *footer = header + 64 + encoded_size;
-        assert(memcmp(footer, "\033LH@ep", 6) == 0 && checksum(footer) == 0);
-        assert(lhpl_end_job(write_output, &output));
-        free(bitmap);
+        check_page(&m1520d_media[media], M1520D_BASE_DPI);
+        check_page(&m1520d_media[media], M1520D_HIGH_DPI);
     }
-    printf("LHPL frames, copies, duplex header, and %zu media profiles: OK\n", m1520d_media_count);
+    printf("LHPL framing, copies, duplex, and both resolutions on %zu paper sizes: OK\n", m1520d_media_count);
     return 0;
 }

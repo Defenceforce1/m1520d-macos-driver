@@ -9,7 +9,6 @@
 #include <sys/stat.h>
 
 #define DEFAULT_PORT 18631
-#define PRINT_DPI 600
 #define MARGIN_100TH_MM 420
 #define MODEL "Lenovo M1520D"
 #define DRIVER "lenovo-m1520d"
@@ -18,6 +17,10 @@
 struct raster_job {
     const struct m1520d_media *media;
     unsigned char *bitmap;
+    unsigned char *first_row;
+    unsigned x_dpi;
+    unsigned row_scale;
+    unsigned stride;
     unsigned rows;
     unsigned crop_x;
     unsigned crop_y;
@@ -50,6 +53,7 @@ static const struct m1520d_media *find_media(const pappl_media_col_t *requested)
 
 static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_t *device)
 {
+    (void)device;
     const struct m1520d_media *media = find_media(&options->media);
     if (media == NULL) {
         papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unsupported paper size: %s", options->media.size_name);
@@ -69,11 +73,6 @@ static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
         free(state);
         return false;
     }
-    unsigned copies = options->copies > 0 && options->copies <= 99 ? (unsigned)options->copies : 1;
-    if (!lhpl_start_job(write_device, device, copies, state->duplex, PRINT_DPI)) {
-        free(state);
-        return false;
-    }
     papplJobSetData(job, state);
     return true;
 }
@@ -81,51 +80,83 @@ static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
 static bool start_page(pappl_job_t *job, pappl_pr_options_t *options,
     pappl_device_t *device, unsigned page)
 {
-    (void)device;
     (void)page;
     struct raster_job *state = papplJobGetData(job);
     const struct m1520d_media *media = state->media;
     const cups_page_header2_t *header = &options->header;
-    if (header->cupsBitsPerPixel != 1 ||
-        header->cupsColorSpace != CUPS_CSPACE_K || header->HWResolution[0] != PRINT_DPI ||
-        header->HWResolution[1] != PRINT_DPI || header->cupsHeight < media->raster_height ||
-        header->cupsWidth < 2 * (MARGIN_100TH_MM * PRINT_DPI / 2540)) {
+    unsigned x_dpi = header->HWResolution[0], y_dpi = header->HWResolution[1];
+    unsigned row_scale = y_dpi == M1520D_HIGH_DPI ? 2 : 1;
+    unsigned crop_x = (MARGIN_100TH_MM * x_dpi + 1270) / 2540;
+    unsigned engine_width = media->raster_width * (x_dpi == M1520D_HIGH_DPI ? 2 : 1);
+    bool mono = header->cupsColorSpace == CUPS_CSPACE_K;
+    bool gray = header->cupsColorSpace == CUPS_CSPACE_SW || header->cupsColorSpace == CUPS_CSPACE_W;
+    bool packed_black = header->cupsBitsPerPixel == 1 && mono;
+    bool grayscale = header->cupsBitsPerPixel == 8 && (mono || gray);
+    if ((!packed_black && !grayscale) ||
+        (x_dpi != M1520D_BASE_DPI && x_dpi != M1520D_HIGH_DPI) ||
+        (y_dpi != M1520D_BASE_DPI && !(x_dpi == M1520D_HIGH_DPI && y_dpi == M1520D_HIGH_DPI)) ||
+        (state->x_dpi != 0 && state->x_dpi != x_dpi) ||
+        header->cupsHeight < media->raster_height * row_scale ||
+        header->cupsWidth <= 2 * crop_x || header->cupsWidth > engine_width) {
         papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unsupported page: %s, %ux%ux%u, %ux%u dpi",
             options->media.size_name, header->cupsWidth, header->cupsHeight,
             header->cupsBitsPerPixel, header->HWResolution[0], header->HWResolution[1]);
         state->failed = true;
         return false;
     }
-    state->crop_x = (MARGIN_100TH_MM * PRINT_DPI + 1270) / 2540;
-    state->crop_y = (header->cupsHeight - media->raster_height) / 2;
+    state->stride = engine_width / 8;
+    state->row_scale = row_scale;
+    state->crop_x = crop_x;
+    state->crop_y = (header->cupsHeight - media->raster_height * row_scale) / 2;
     state->printable_width = header->cupsWidth - 2 * state->crop_x;
-    if (state->printable_width > media->raster_width)
-        state->printable_width = media->raster_width;
     state->rows = 0;
-    state->bitmap = calloc(media->raster_height, media->raster_width / 8);
-    state->failed = state->bitmap == NULL;
+    state->bitmap = calloc(media->raster_height, state->stride);
+    if (row_scale == 2)
+        state->first_row = malloc(state->printable_width);
+    state->failed = state->bitmap == NULL || (row_scale == 2 && state->first_row == NULL);
+    if (!state->failed && state->x_dpi == 0) {
+        unsigned copies = options->copies > 0 && options->copies <= 99 ? (unsigned)options->copies : 1;
+        state->x_dpi = x_dpi;
+        state->failed = !lhpl_start_job(write_device, device, copies, state->duplex, state->x_dpi);
+    }
     return !state->failed;
 }
 
 static bool raster_line(pappl_job_t *job, pappl_pr_options_t *options,
     pappl_device_t *device, unsigned row, const unsigned char *line)
 {
-    (void)options;
     (void)device;
     struct raster_job *state = papplJobGetData(job);
     if (state->failed)
         return false;
-    if (row < state->crop_y || row - state->crop_y >= state->media->raster_height)
+    if (row < state->crop_y || row - state->crop_y >= state->media->raster_height * state->row_scale)
         return true;
-    unsigned y = row - state->crop_y;
-    unsigned char *target = state->bitmap + (size_t)y * (state->media->raster_width / 8);
+    unsigned input_y = row - state->crop_y;
+    unsigned y = input_y / state->row_scale;
+    bool first = state->row_scale == 2 && input_y % 2 == 0;
+    bool packed = options->header.cupsBitsPerPixel == 1;
+    bool black_space = options->header.cupsColorSpace == CUPS_CSPACE_K;
+    unsigned white = black_space ? 0u : 255u;
+    const unsigned char *thresholds = options->dither[(row / state->row_scale) % 16];
+    unsigned char *target = state->bitmap + (size_t)y * state->stride;
     for (unsigned x = 0; x < state->printable_width; ++x) {
         unsigned source = x + state->crop_x;
-        if ((!state->toner_save || (x + 3 * y) % 8 != 0) &&
-            (line[source / 8] & (0x80u >> (source % 8))))
+        unsigned value = packed ? 255u * !!(line[source / 8] & (0x80u >> (source % 8))) : line[source];
+        if (first) {
+            state->first_row[x] = (unsigned char)value;
+            continue;
+        }
+        // Apple Raster delivers square pixels. Average vertical pairs before halftoning.
+        if (state->row_scale == 2)
+            value = (value + state->first_row[x] + 1) / 2;
+        unsigned threshold = thresholds[source % 16];
+        bool black = value == 255u - white ||
+            (value != white && (black_space ? value > threshold : value <= threshold));
+        if (black && (!state->toner_save || (x + 3 * y) % 8 != 0))
             target[x / 8] |= (unsigned char)(0x80u >> (x % 8));
     }
-    ++state->rows;
+    if (!first)
+        ++state->rows;
     return true;
 }
 
@@ -134,7 +165,7 @@ static void rotate_image(struct raster_job *state)
     // Rotate only the printable rectangle, excluding the engine's padded columns.
     unsigned width = state->printable_width;
     unsigned height = state->media->raster_height;
-    unsigned stride = state->media->raster_width / 8;
+    unsigned stride = state->stride;
     for (size_t index = 0; index < (size_t)width * height / 2; ++index) {
         unsigned x = (unsigned)(index % width);
         unsigned y = (unsigned)(index / width);
@@ -160,10 +191,12 @@ static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
     if (ok && !papplJobIsCanceled(job)) {
         if (state->rotate_back && page % 2 == 1)
             rotate_image(state);
-        ok = lhpl_print_page(write_device, device, state->media, PRINT_DPI, state->bitmap);
+        ok = lhpl_print_page(write_device, device, state->media, state->x_dpi, state->bitmap);
     }
     free(state->bitmap);
     state->bitmap = NULL;
+    free(state->first_row);
+    state->first_row = NULL;
     state->failed = !ok;
     return ok;
 }
@@ -172,10 +205,11 @@ static bool end_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_
 {
     (void)options;
     struct raster_job *state = papplJobGetData(job);
-    bool ok = lhpl_end_job(write_device, device);
+    bool ok = state->x_dpi == 0 || lhpl_end_job(write_device, device);
     papplDeviceFlush(device);
     ok = ok && !state->failed && !m1520d_usb_failed(device);
     free(state->bitmap);
+    free(state->first_row);
     free(state);
     papplJobSetData(job, NULL);
     return ok;
@@ -214,10 +248,13 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
     driver->ppm = 22;
     driver->quality_default = IPP_QUALITY_NORMAL;
     driver->color_supported = driver->color_default = PAPPL_COLOR_MODE_MONOCHROME;
-    driver->raster_types = driver->force_raster_type = PAPPL_PWG_RASTER_TYPE_BLACK_1;
-    driver->num_resolution = 1;
-    driver->x_resolution[0] = driver->y_resolution[0] = PRINT_DPI;
-    driver->x_default = driver->y_default = PRINT_DPI;
+    driver->raster_types = PAPPL_PWG_RASTER_TYPE_BLACK_1 | PAPPL_PWG_RASTER_TYPE_SGRAY_8;
+    driver->force_raster_type = PAPPL_PWG_RASTER_TYPE_NONE;
+    driver->num_resolution = 2;
+    driver->x_resolution[0] = driver->y_resolution[0] = M1520D_BASE_DPI;
+    driver->x_resolution[1] = M1520D_HIGH_DPI;
+    driver->y_resolution[1] = M1520D_BASE_DPI;
+    driver->x_default = driver->y_default = M1520D_BASE_DPI;
     driver->duplex = PAPPL_DUPLEX_NORMAL;
     driver->sides_supported = PAPPL_SIDES_ONE_SIDED | PAPPL_SIDES_TWO_SIDED_LONG_EDGE |
         PAPPL_SIDES_TWO_SIDED_SHORT_EDGE;

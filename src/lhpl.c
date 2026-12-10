@@ -33,6 +33,8 @@ static bool frame(lhpl_write_fn write, void *context, unsigned char data[64])
 
 bool lhpl_start_job(lhpl_write_fn write, void *context, unsigned copies, bool duplex, unsigned dpi)
 {
+    if (dpi != M1520D_BASE_DPI && dpi != M1520D_HIGH_DPI)
+        return false;
     char commands[320];
     int length = snprintf(commands, sizeof(commands),
         "\033%%-12345X@PJL JOB NAME=PRINTER\r\n"
@@ -85,7 +87,9 @@ static void collect(unsigned char *bytes, size_t length, void *opaque)
 bool lhpl_print_page(lhpl_write_fn write, void *context, const struct m1520d_media *media,
     unsigned dpi, const unsigned char *bitmap)
 {
-    unsigned width = media->raster_width * (dpi / 600);
+    if (dpi != M1520D_BASE_DPI && dpi != M1520D_HIGH_DPI)
+        return false;
+    unsigned width = media->raster_width * (dpi / M1520D_BASE_DPI);
     unsigned height = media->raster_height;
     unsigned stride = width / 8;
     struct buffer compressed = {0};

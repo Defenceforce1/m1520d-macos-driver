@@ -5,6 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define M1520D_BASE_DPI 600u
+#define M1520D_HIGH_DPI 1200u
+
 struct m1520d_media {
     const char *name;
     unsigned raster_width;

@@ -1,0 +1,31 @@
+diff --git a/pappl/job-process.c b/pappl/job-process.c
+index 7b9fdad..01d27a9 100644
+--- a/pappl/job-process.c
++++ b/pappl/job-process.c
+@@ -327,10 +327,9 @@ papplJobCreatePrintOptions(
+   }
+   else if (options->print_quality == IPP_QUALITY_NORMAL)
+   {
+-    // print-quality=normal
+-    i = (cups_len_t)printer->driver_data.num_resolution / 2;
+-    options->printer_resolution[0] = printer->driver_data.x_resolution[i];
+-    options->printer_resolution[1] = printer->driver_data.y_resolution[i];
++    // Use the advertised default for normal quality.
++    options->printer_resolution[0] = printer->driver_data.x_default;
++    options->printer_resolution[1] = printer->driver_data.y_default;
+   }
+   else
+   {
+@@ -668,7 +667,11 @@ _papplJobProcessRaster(
+       break;
+     }
+ 
+-    if (options->header.cupsBitsPerPixel >= 8 && header.cupsBitsPerPixel >= 8)
++    // A driver that handles both types can consume black_1 as well as native gray.
++    if (options->header.cupsBitsPerPixel >= 8 &&
++        (header.cupsBitsPerPixel >= 8 ||
++         (header.cupsBitsPerPixel == 1 && header.cupsColorSpace == CUPS_CSPACE_K &&
++          (printer->driver_data.raster_types & PAPPL_PWG_RASTER_TYPE_BLACK_1))))
+       options->header = header;		// Use page header from client
+ 
+     if (!(printer->driver_data.rstartpage_cb)(job, options, job->printer->device, page))
