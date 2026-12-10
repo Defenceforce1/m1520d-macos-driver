@@ -27,3 +27,16 @@ build/test-lhpl: tests/test_lhpl.c src/lhpl.c vendor/jbig/jbig85.c vendor/jbig/j
 
 test: build/test-lhpl
 	./build/test-lhpl
+
+.PHONY: scan
+scan: build/m1520d-capture build/m1520d-scan-service
+
+build/m1520d-capture: src/scan/capture.c $(USB)/libusb/.libs/libusb-1.0.a
+	mkdir -p build
+	$(CC) $(CFLAGS) -I'$(USB)/libusb' $< '$(USB)/libusb/.libs/libusb-1.0.a' \
+	    -framework CoreFoundation -framework IOKit -framework Security -o $@
+
+build/m1520d-scan-service: src/scan/HTTPServer.swift src/scan/main.swift
+	mkdir -p build
+	xcrun swiftc -swift-version 5 -module-cache-path build/swift-module-cache -O \
+	    -target arm64-apple-macosx$(TARGET) $^ -o $@
