@@ -12,6 +12,14 @@ static void check_curve(const unsigned char curve[256])
 
 int main(void)
 {
+    unsigned normal_dots = 0, high_dots = 0;
+    for (unsigned y = 0; y < 9; ++y)
+        for (unsigned x = 0; x < 7; ++x) {
+            normal_dots += m1520d_keep_toner_dot(255, x, y, false);
+            high_dots += m1520d_keep_toner_dot(255, x, y, true);
+        }
+    assert(normal_dots == 40 && high_dots == 29);
+
     unsigned char curve[256];
     int density[M1520D_TONE_BANDS] = {0};
     m1520d_build_tone_curve(curve, 0, density);
@@ -47,6 +55,6 @@ int main(void)
                 m1520d_build_tone_curve(curve, -100, settings);
                 check_curve(curve);
             }
-    puts("Tone settings, band isolation, and black and white endpoints: OK");
+    puts("Tone settings, band isolation, black and white endpoints, and toner saving: OK");
     return 0;
 }

@@ -18,6 +18,8 @@ make scan
 在 M4 Mac、macOS 27.3 上，ImageCaptureCore 已通过真实 USB 保存 A4 的 150 dpi 灰度、
 300 dpi 灰度和 600 dpi 彩色 JPEG。其他组合已通过模拟 USB 端到端测试。
 
+黑白文稿沿用灰度 USB 采集。直接请求 `BlackAndWhite1` 和 `image/png` 的 eSCL 客户端会收到 1 位 PNG，转换阈值为 128。模拟采集已经通过 ImageCaptureCore 验证黑白 PNG、彩色 JPEG 和单页 PDF 的保存。测试中 macOS 为黑白文稿请求灰度 JPEG，并将文件输出为只有黑白像素的 PNG。
+
 ## USB 协议
 
 M1520D（USB ID `17ef:56d0`）的扫描数据通过接口 0 的批量传输端点传送。

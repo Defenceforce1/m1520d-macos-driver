@@ -10,6 +10,7 @@ DATA="$HOME/Library/Application Support/Lenovo M1520D Native"
 SPOOL="$DATA/spool"
 TONE="$SPOOL/tone.conf"
 PAGES="$SPOOL/pages.conf"
+TONER_SAVE="$SPOOL/toner.conf"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 SERVICE="gui/$UID_NUMBER/$LABEL"
 
@@ -173,5 +174,21 @@ pages)
     save_print_settings "$PAGES" "$2" "$3"
     echo 'Page settings saved for new print jobs.'
     ;;
-*) echo "Usage: $0 [install [--airprint]|status|tone|pages|uninstall]" >&2; exit 2 ;;
+toner)
+    if [ "$#" -eq 1 ]; then
+        if [ -f "$TONER_SAVE" ]; then cat "$TONER_SAVE"; else printf 'auto\n'; fi
+        exit 0
+    fi
+    if [ "$#" -ne 2 ]; then
+        echo "Usage: $0 toner [auto|on|off]" >&2
+        exit 2
+    fi
+    case "$2" in
+        auto|on|off) ;;
+        *) echo 'Toner saving must be auto, on, or off.' >&2; exit 2 ;;
+    esac
+    save_print_settings "$TONER_SAVE" "$2"
+    echo 'Toner saving mode saved for new print jobs.'
+    ;;
+*) echo "Usage: $0 [install [--airprint]|status|tone|pages|toner|uninstall]" >&2; exit 2 ;;
 esac

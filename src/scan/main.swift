@@ -15,7 +15,7 @@ xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03" xmlns:pwg="http://www
 
 private func advertise() throws -> DNSServiceRef {
     let strings = ["txtvers=1", "vers=2.63", "rs=eSCL", "ty=\(name)", "uuid=\(scannerID)",
-                   "pdl=image/jpeg", "cs=color,grayscale", "is=platen", "duplex=F"]
+                   "pdl=image/jpeg,image/png", "cs=color,grayscale,binary", "is=platen", "duplex=F"]
     let txt = strings.flatMap { [UInt8($0.utf8.count)] + Array($0.utf8) }
     var ref: DNSServiceRef?
     let result = txt.withUnsafeBytes { bytes in
@@ -38,6 +38,17 @@ private let resolutionCapabilities = resolutions.map { dpi in
     "<scan:DiscreteResolution><scan:XResolution>\(dpi)</scan:XResolution><scan:YResolution>\(dpi)</scan:YResolution></scan:DiscreteResolution>"
 }.joined(separator: "\n")
 
+private enum ScanImageFormat: String, CaseIterable {
+    case jpeg = "image/jpeg"
+    case png = "image/png"
+
+    var typeIdentifier: CFString { (self == .jpeg ? "public.jpeg" : "public.png") as CFString }
+}
+
+private let documentFormats = ScanImageFormat.allCases.map { format in
+    "<pwg:DocumentFormat>\(format.rawValue)</pwg:DocumentFormat><scan:DocumentFormatExt>\(format.rawValue)</scan:DocumentFormatExt>"
+}.joined(separator: "\n")
+
 private let capabilities = """
 <?xml version="1.0" encoding="UTF-8"?>
 <scan:ScannerCapabilities \(xmlNamespaces)>
@@ -49,8 +60,8 @@ private let capabilities = """
     <scan:MinHeight>16</scan:MinHeight><scan:MaxHeight>\(platenHeight)</scan:MaxHeight>
     <scan:MaxScanRegions>1</scan:MaxScanRegions>
     <scan:SettingProfiles><scan:SettingProfile>
-      <scan:ColorModes><scan:ColorMode>Grayscale8</scan:ColorMode><scan:ColorMode>RGB24</scan:ColorMode></scan:ColorModes>
-      <scan:DocumentFormats><pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat><scan:DocumentFormatExt>image/jpeg</scan:DocumentFormatExt></scan:DocumentFormats>
+      <scan:ColorModes><scan:ColorMode>Grayscale8</scan:ColorMode><scan:ColorMode>RGB24</scan:ColorMode><scan:ColorMode>BlackAndWhite1</scan:ColorMode></scan:ColorModes>
+      <scan:DocumentFormats>\(documentFormats)</scan:DocumentFormats>
       <scan:SupportedResolutions><scan:DiscreteResolutions>
         \(resolutionCapabilities)
       </scan:DiscreteResolutions></scan:SupportedResolutions>
@@ -64,6 +75,7 @@ private let capabilities = """
 private enum ScanMode: String {
     case grayscale = "Grayscale8"
     case color = "RGB24"
+    case blackAndWhite = "BlackAndWhite1"
 
     var argument: String { self == .color ? "rgb" : "gray" }
     var channels: Int { self == .color ? 3 : 1 }
@@ -76,6 +88,7 @@ private enum ScanMode: String {
 private struct ScanRegion {
     let dpi: Int
     let mode: ScanMode
+    let format: ScanImageFormat
     let imageRect: CGRect
     var imageWidth: Int { platenWidth * dpi / 300 }
     var imageHeight: Int { platenHeight * dpi / 300 }
@@ -97,7 +110,8 @@ private struct ScanRegion {
               yResolution == nil || Int(yResolution ?? "") == dpi,
               let mode = ScanMode(rawValue: tag("ColorMode") ?? ScanMode.grayscale.rawValue) else { return nil }
         if let source = tag("InputSource"), !["Platen", "Flatbed"].contains(source) { return nil }
-        if let format = tag("DocumentFormatExt") ?? tag("DocumentFormat"), format != "image/jpeg" { return nil }
+        let mimeType = tag("DocumentFormatExt") ?? tag("DocumentFormat") ?? ScanImageFormat.jpeg.rawValue
+        guard let format = ScanImageFormat(rawValue: mimeType) else { return nil }
         func number(_ name: String, fallback: Int, maximum: Int) -> Int? {
             guard let value = tag(name) else { return fallback }
             guard let n = Int(value), n >= 0, n <= maximum else { return nil }
@@ -114,8 +128,33 @@ private struct ScanRegion {
         guard w > 0, h > 0, right > left, bottom > top else { return nil }
         self.dpi = dpi
         self.mode = mode
+        self.format = format
         imageRect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
     }
+}
+
+private func blackAndWhiteImage(pixels: Data, region: ScanRegion, headerBytes: Int) -> CGImage? {
+    let rect = region.imageRect
+    let width = Int(rect.width), height = Int(rect.height)
+    let stride = (width + 7) / 8
+    let offset = headerBytes + Int(rect.minY) * region.imageWidth + Int(rect.minX)
+    var bitmap = Data(count: stride * height)
+    bitmap.withUnsafeMutableBytes { destination in
+        pixels.withUnsafeBytes { source in
+            let gray = source.bindMemory(to: UInt8.self)
+            let mono = destination.bindMemory(to: UInt8.self)
+            for y in 0..<height {
+                let row = offset + y * region.imageWidth
+                for x in 0..<width where gray[row + x] >= 128 {
+                    mono[y * stride + x / 8] |= 0x80 >> (x % 8)
+                }
+            }
+        }
+    }
+    guard let provider = CGDataProvider(data: bitmap as CFData) else { return nil }
+    return CGImage(width: width, height: height, bitsPerComponent: 1, bitsPerPixel: 1, bytesPerRow: stride,
+                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: [], provider: provider, decode: nil,
+                   shouldInterpolate: false, intent: .defaultIntent)
 }
 
 private func capture(region: ScanRegion, binary: URL) throws -> Data {
@@ -133,32 +172,45 @@ private func capture(region: ScanRegion, binary: URL) throws -> Data {
     guard process.terminationStatus == 0 else {
         throw NSError(domain: "M1520D USB capture", code: Int(process.terminationStatus))
     }
-    guard pixels.count == header.count + rowBytes * region.imageHeight,
-          pixels.starts(with: header), let provider = CGDataProvider(data: Data(pixels.dropFirst(header.count)) as CFData),
-          let space = region.mode.colorSpace,
-          let flatbed = CGImage(width: region.imageWidth, height: region.imageHeight, bitsPerComponent: 8,
-                                bitsPerPixel: region.mode.channels * 8, bytesPerRow: rowBytes, space: space,
-                                bitmapInfo: [], provider: provider, decode: nil, shouldInterpolate: false,
-                                intent: .defaultIntent), let image = flatbed.cropping(to: region.imageRect) else {
+    guard pixels.count == header.count + rowBytes * region.imageHeight, pixels.starts(with: header) else {
         throw NSError(domain: "M1520D scan", code: 1)
     }
-    let jpeg = NSMutableData()
-    guard let writer = CGImageDestinationCreateWithData(jpeg, "public.jpeg" as CFString, 1, nil) else {
-        throw NSError(domain: "M1520D JPEG", code: 2)
+    let image: CGImage?
+    if region.mode == .blackAndWhite {
+        image = blackAndWhiteImage(pixels: pixels, region: region, headerBytes: header.count)
+    } else if let provider = CGDataProvider(data: Data(pixels.dropFirst(header.count)) as CFData),
+              let space = region.mode.colorSpace {
+        let flatbed = CGImage(width: region.imageWidth, height: region.imageHeight, bitsPerComponent: 8,
+                              bitsPerPixel: region.mode.channels * 8, bytesPerRow: rowBytes, space: space,
+                              bitmapInfo: [], provider: provider, decode: nil, shouldInterpolate: false,
+                              intent: .defaultIntent)
+        image = flatbed?.cropping(to: region.imageRect)
+    } else {
+        image = nil
     }
-    CGImageDestinationAddImage(writer, image, [kCGImagePropertyDPIWidth: region.dpi, kCGImagePropertyDPIHeight: region.dpi,
-                                               kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
-    guard CGImageDestinationFinalize(writer) else { throw NSError(domain: "M1520D JPEG", code: 3) }
-    return jpeg as Data
+    let outputData = NSMutableData()
+    guard let image, let writer = CGImageDestinationCreateWithData(outputData, region.format.typeIdentifier, 1, nil) else {
+        throw NSError(domain: "M1520D scan image", code: 2)
+    }
+    var properties: [CFString: Any] = [kCGImagePropertyDPIWidth: region.dpi, kCGImagePropertyDPIHeight: region.dpi]
+    if region.format == .jpeg {
+        properties[kCGImageDestinationLossyCompressionQuality] = region.mode == .blackAndWhite ? 1.0 : 0.9
+    }
+    CGImageDestinationAddImage(writer, image, properties as CFDictionary)
+    guard CGImageDestinationFinalize(writer) else { throw NSError(domain: "M1520D scan image", code: 3) }
+    return outputData as Data
 }
 
 private final class ScanService {
     private final class Job {
         let id = UUID().uuidString.lowercased()
         let time = Date()
+        let format: ScanImageFormat
         var state = "Processing"
         var image: Data?
         var delivered = false
+
+        init(format: ScanImageFormat) { self.format = format }
     }
     private let condition = NSCondition()
     private let binary: URL
@@ -176,12 +228,14 @@ private final class ScanService {
         case ("POST", "/eSCL/ScanJobs"):
             let type = request.headers["content-type"]?.split(separator: ";").first?.lowercased()
             guard ["text/xml", "application/xml"].contains(type ?? ""),
-                  let region = ScanRegion(settings: request.body) else { return .empty(400) }
+                  let region = ScanRegion(settings: request.body) else {
+                return .empty(400)
+            }
             condition.lock()
             guard !busy else { condition.unlock(); return .empty(503) }
             jobs = jobs.filter { Date().timeIntervalSince($0.value.time) < 180 }
             busy = true
-            let job = Job()
+            let job = Job(format: region.format)
             jobs[job.id] = job
             condition.unlock()
             DispatchQueue.global(qos: .userInitiated).async {
@@ -221,7 +275,7 @@ private final class ScanService {
             guard let image = job.image else { return .empty(404) }
             job.image = nil
             job.delivered = true
-            return HTTPResponse(status: 200, headers: [("Content-Type", "image/jpeg")], body: image)
+            return HTTPResponse(status: 200, headers: [("Content-Type", job.format.rawValue)], body: image)
         }
     }
 

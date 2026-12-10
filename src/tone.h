@@ -18,4 +18,6 @@ bool m1520d_read_tone_settings(const char *directory, m1520d_tone_settings_t *se
 void m1520d_build_tone_curve(unsigned char curve[256], int darkness,
     const int density[M1520D_TONE_BANDS]);
 
+bool m1520d_keep_toner_dot(unsigned ink, unsigned x, unsigned y, bool high_resolution);
+
 #endif

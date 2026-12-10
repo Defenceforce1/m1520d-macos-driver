@@ -18,8 +18,15 @@
 #define AIRPRINT_NAME MODEL " (AirPrint)"
 #define ROTATE_OPTION "m1520d-rotate-180"
 #define SKIP_BLANK_OPTION "m1520d-skip-blank-pages"
+#define TONER_SAVE_OPTION "m1520d-toner-save"
 
 static const char *spool_directory;
+
+typedef enum m1520d_toner_mode {
+    M1520D_TONER_OFF,
+    M1520D_TONER_DRAFT,
+    M1520D_TONER_ON,
+} m1520d_toner_mode_t;
 
 static const char *const paper_types[] = {
     [M1520D_PAPER_PLAIN - 1] = "stationery",
@@ -45,7 +52,7 @@ struct raster_job {
     bool rotate_pages;
     bool skip_blank;
     bool started;
-    bool toner_save;
+    m1520d_toner_mode_t toner_mode;
     bool failed;
 };
 
@@ -107,6 +114,29 @@ static void read_page_settings(pappl_job_t *job, struct raster_job *state)
     state->skip_blank = state->skip_blank && !state->duplex;
 }
 
+static m1520d_toner_mode_t read_toner_mode(pappl_job_t *job, bool draft)
+{
+    ipp_attribute_t *option = papplJobGetAttribute(job, TONER_SAVE_OPTION);
+    if (ippGetValueTag(option) == IPP_TAG_BOOLEAN && ippGetCount(option) == 1)
+        return ippGetBoolean(option, 0) ? M1520D_TONER_ON : M1520D_TONER_OFF;
+
+    char filename[PATH_MAX];
+    int length = snprintf(filename, sizeof(filename), "%s/toner.conf", spool_directory);
+    FILE *file = length > 0 && (size_t)length < sizeof(filename) ? fopen(filename, "r") : NULL;
+    if (file != NULL) {
+        char mode[8], extra[2];
+        int fields = fscanf(file, "%7s %1s", mode, extra);
+        fclose(file);
+        if (fields == 1 && strcmp(mode, "on") == 0)
+            return M1520D_TONER_ON;
+        if (fields == 1 && strcmp(mode, "off") == 0)
+            return M1520D_TONER_OFF;
+        if (fields != 1 || strcmp(mode, "auto") != 0)
+            papplLogJob(job, PAPPL_LOGLEVEL_WARN, "Invalid toner.conf. Using automatic toner settings.");
+    }
+    return draft ? M1520D_TONER_DRAFT : M1520D_TONER_OFF;
+}
+
 static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_t *device)
 {
     (void)device;
@@ -133,7 +163,7 @@ static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
     state->duplex = duplex;
     // The M1520D reverses the back-side feed for long-edge jobs.
     state->rotate_back = options->sides == PAPPL_SIDES_TWO_SIDED_LONG_EDGE;
-    state->toner_save = options->print_quality == IPP_QUALITY_DRAFT;
+    state->toner_mode = read_toner_mode(job, options->print_quality == IPP_QUALITY_DRAFT);
     if (state->duplex && strcmp(media->name, "iso_a4_210x297mm") != 0 &&
         strcmp(media->name, "na_letter_8.5x11in") != 0) {
         papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Automatic duplex requires A4 or Letter paper.");
@@ -237,8 +267,15 @@ static bool raster_line(pappl_job_t *job, pappl_pr_options_t *options,
         unsigned threshold = thresholds[source % 16];
         bool black = value == 255u - white ||
             (value != white && (black_space ? value > threshold : value <= threshold));
-        if (black && (!state->toner_save || (x + 3 * y) % 8 != 0))
-            target[x / 8] |= (unsigned char)(0x80u >> (x % 8));
+        if (!black)
+            continue;
+        unsigned ink = black_space ? value : 255u - value;
+        if (state->toner_mode == M1520D_TONER_DRAFT && (x + 3 * y) % 8 == 0)
+            continue;
+        if (state->toner_mode == M1520D_TONER_ON &&
+            !m1520d_keep_toner_dot(ink, x, y, state->x_dpi == M1520D_HIGH_DPI))
+            continue;
+        target[x / 8] |= (unsigned char)(0x80u >> (x % 8));
     }
     if (!first)
         ++state->rows;
@@ -352,11 +389,12 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
     driver->ppm = 22;
     driver->quality_default = IPP_QUALITY_NORMAL;
     driver->darkness_supported = 50;
-    driver->num_vendor = M1520D_TONE_BANDS + 2;
+    driver->num_vendor = M1520D_TONE_BANDS + 3;
     for (size_t i = 0; i < M1520D_TONE_BANDS; ++i)
         driver->vendor[i] = m1520d_tone_names[i];
     driver->vendor[M1520D_TONE_BANDS] = ROTATE_OPTION;
     driver->vendor[M1520D_TONE_BANDS + 1] = SKIP_BLANK_OPTION;
+    driver->vendor[M1520D_TONE_BANDS + 2] = TONER_SAVE_OPTION;
     driver->color_supported = driver->color_default = PAPPL_COLOR_MODE_MONOCHROME;
     driver->raster_types = PAPPL_PWG_RASTER_TYPE_BLACK_1 | PAPPL_PWG_RASTER_TYPE_SGRAY_8;
     driver->force_raster_type = PAPPL_PWG_RASTER_TYPE_NONE;
@@ -403,8 +441,10 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
     ippAddBoolean(*attributes, IPP_TAG_PRINTER, ROTATE_OPTION "-supported", true);
     ippAddBoolean(*attributes, IPP_TAG_PRINTER, SKIP_BLANK_OPTION "-default", false);
     ippAddBoolean(*attributes, IPP_TAG_PRINTER, SKIP_BLANK_OPTION "-supported", true);
+    ippAddBoolean(*attributes, IPP_TAG_PRINTER, TONER_SAVE_OPTION "-default", false);
+    ippAddBoolean(*attributes, IPP_TAG_PRINTER, TONER_SAVE_OPTION "-supported", true);
     const char *processing[] = {"print-color-mode", "print-content-optimize", "print-darkness", "printer-resolution",
-        m1520d_tone_names[0], m1520d_tone_names[1], m1520d_tone_names[2], ROTATE_OPTION, SKIP_BLANK_OPTION};
+        m1520d_tone_names[0], m1520d_tone_names[1], m1520d_tone_names[2], ROTATE_OPTION, SKIP_BLANK_OPTION, TONER_SAVE_OPTION};
     ippAddStrings(*attributes, IPP_TAG_PRINTER, IPP_TAG_KEYWORD, "print-processing-attributes-supported",
         sizeof(processing) / sizeof(processing[0]), NULL, processing);
     return true;

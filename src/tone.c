@@ -81,3 +81,13 @@ void m1520d_build_tone_curve(unsigned char curve[256], int darkness,
     }
     curve[255] = 255;
 }
+
+bool m1520d_keep_toner_dot(unsigned ink, unsigned x, unsigned y, bool high_resolution)
+{
+    // A diagonal mask over 63 positions. Match the factory driver's coverage on solid black.
+    unsigned darkest = ink > 224 ? ink - 224 : 0;
+    unsigned keep = high_resolution ? 63 - (ink * 25 + 127) / 255 - darkest * 9 / 31
+                                    : 45 - darkest * 5 / 31;
+    unsigned position = ((x + 3 * (y / 2)) % 7) * 9 + y % 9;
+    return position < keep;
+}
