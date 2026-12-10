@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define USB_TIMEOUT_MS 15000
 
@@ -11,6 +12,7 @@ struct connection {
     libusb_context *context;
     libusb_device_handle *handle;
     uint8_t output_endpoint;
+    bool claimed;
     bool write_failed;
 };
 
@@ -45,10 +47,15 @@ static int find_output_endpoint(libusb_device *device, uint8_t *endpoint)
 
 static void close_connection(struct connection *usb)
 {
+    if (usb->claimed)
+        libusb_release_interface(usb->handle, M1520D_PRINT_INTERFACE);
     if (usb->handle != NULL)
         libusb_close(usb->handle);
     if (usb->context != NULL)
         libusb_exit(usb->context);
+    usb->claimed = false;
+    usb->handle = NULL;
+    usb->context = NULL;
 }
 
 static int connect_printer(struct connection *usb)
@@ -62,7 +69,12 @@ static int connect_printer(struct connection *usb)
     result = find_output_endpoint(libusb_get_device(usb->handle), &usb->output_endpoint);
     if (result != LIBUSB_SUCCESS)
         return result;
-    return libusb_claim_interface(usb->handle, M1520D_PRINT_INTERFACE);
+    result = libusb_claim_interface(usb->handle, M1520D_PRINT_INTERFACE);
+    if (result == LIBUSB_SUCCESS) {
+        usb->claimed = true;
+        usb->write_failed = false;
+    }
+    return result;
 }
 
 bool m1520d_probe_usb(void)
@@ -71,7 +83,6 @@ bool m1520d_probe_usb(void)
     int result = connect_printer(&usb);
     if (result == LIBUSB_SUCCESS) {
         printf("Lenovo M1520D: USB printer interface ready (endpoint 0x%02x)\n", usb.output_endpoint);
-        libusb_release_interface(usb.handle, M1520D_PRINT_INTERFACE);
     } else {
         fprintf(stderr, "Lenovo M1520D: %s\n", libusb_error_name(result));
     }
@@ -101,14 +112,54 @@ static bool open_usb(pappl_device_t *device, const char *uri, const char *name)
 static void close_usb(pappl_device_t *device)
 {
     struct connection *usb = papplDeviceGetData(device);
-    libusb_release_interface(usb->handle, M1520D_PRINT_INTERFACE);
     close_connection(usb);
     free(usb);
+}
+
+bool m1520d_usb_wait_for_ready(pappl_job_t *job, pappl_device_t *device)
+{
+    const pappl_preason_t blocking = PAPPL_PREASON_OFFLINE | PAPPL_PREASON_MEDIA_EMPTY | PAPPL_PREASON_MEDIA_NEEDED |
+        PAPPL_PREASON_COVER_OPEN | PAPPL_PREASON_MEDIA_JAM;
+    struct connection *usb = papplDeviceGetData(device);
+    pappl_printer_t *printer = papplJobGetPrinter(job);
+    pappl_system_t *system = papplPrinterGetSystem(printer);
+    pappl_preason_t previous = papplPrinterGetReasons(printer);
+    bool waiting = false;
+
+    while (!papplJobIsCanceled(job) && !papplSystemIsShutdown(system)) {
+        if (usb->write_failed || usb->handle == NULL) {
+            close_connection(usb);
+            if (connect_printer(usb) != LIBUSB_SUCCESS)
+                close_connection(usb);
+        }
+        pappl_preason_t reasons = usb->handle != NULL ?
+            m1520d_usb_read_status(usb->handle).reasons : PAPPL_PREASON_OFFLINE;
+        if ((previous & M1520D_USB_PRINTER_REASONS) != reasons) {
+            papplPrinterSetReasons(printer, reasons, M1520D_USB_PRINTER_REASONS);
+            papplSystemAddEvent(system, printer, NULL, PAPPL_EVENT_PRINTER_STATE_CHANGED, NULL);
+            previous = reasons;
+        }
+        if (!(reasons & blocking))
+            break;
+        if (!waiting) {
+            papplJobSetReasons(job, PAPPL_JREASON_PRINTER_STOPPED, PAPPL_JREASON_NONE);
+            papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Waiting for paper or the USB printer before sending the job.");
+            waiting = true;
+        }
+        if (reasons & PAPPL_PREASON_OFFLINE)
+            close_connection(usb);
+        sleep(1);
+    }
+    if (waiting)
+        papplJobSetReasons(job, PAPPL_JREASON_NONE, PAPPL_JREASON_PRINTER_STOPPED);
+    return !papplJobIsCanceled(job) && !papplSystemIsShutdown(system);
 }
 
 static ssize_t write_usb(pappl_device_t *device, const void *input, size_t size)
 {
     struct connection *usb = papplDeviceGetData(device);
+    if (usb->write_failed || usb->handle == NULL)
+        return -1;
     const unsigned char *data = input;
     size_t written = 0;
     while (written < size) {
@@ -136,7 +187,7 @@ bool m1520d_usb_failed(pappl_device_t *device)
 static pappl_preason_t usb_status(pappl_device_t *device)
 {
     struct connection *usb = papplDeviceGetData(device);
-    return m1520d_usb_port_status(usb->handle);
+    return usb->handle != NULL ? m1520d_usb_port_status(usb->handle) : PAPPL_PREASON_OFFLINE;
 }
 
 static char *usb_id(pappl_device_t *device, char *buffer, size_t length)

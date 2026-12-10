@@ -324,8 +324,11 @@ static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
         } else {
             if (!state->started) {
                 unsigned copies = options->copies > 0 && options->copies <= 99 ? (unsigned)options->copies : 1;
-                state->started = true;
-                ok = lhpl_start_job(write_device, device, copies, state->duplex, state->x_dpi);
+                ok = m1520d_usb_wait_for_ready(job, device);
+                if (ok) {
+                    state->started = true;
+                    ok = lhpl_start_job(write_device, device, copies, state->duplex, state->x_dpi);
+                }
             }
             bool rotate_back = state->rotate_back && page % 2 == 1;
             if (ok && state->rotate_pages != rotate_back)
@@ -346,7 +349,8 @@ static bool end_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_
 {
     (void)options;
     struct raster_job *state = papplJobGetData(job);
-    bool ok = !state->started || lhpl_end_job(write_device, device);
+    bool ok = !m1520d_usb_failed(device) &&
+        (!state->started || lhpl_end_job(write_device, device));
     papplDeviceFlush(device);
     ok = ok && !state->failed && !m1520d_usb_failed(device);
     free(state->bitmap);
@@ -358,12 +362,8 @@ static bool end_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_
 
 static bool printer_status(pappl_printer_t *printer)
 {
-    const pappl_preason_t usb_reasons = PAPPL_PREASON_OFFLINE | PAPPL_PREASON_MEDIA_EMPTY |
-        PAPPL_PREASON_OTHER | PAPPL_PREASON_COVER_OPEN | PAPPL_PREASON_MEDIA_JAM |
-        PAPPL_PREASON_TONER_LOW | PAPPL_PREASON_TONER_EMPTY | PAPPL_PREASON_MARKER_SUPPLY_LOW |
-        PAPPL_PREASON_MARKER_SUPPLY_EMPTY;
     m1520d_printer_status_t status = m1520d_usb_status();
-    papplPrinterSetReasons(printer, status.reasons, usb_reasons);
+    papplPrinterSetReasons(printer, status.reasons, M1520D_USB_PRINTER_REASONS);
     pappl_supply_t supplies[] = {
         {.color = PAPPL_SUPPLY_COLOR_BLACK, .description = "Black Toner", .is_consumed = true,
          .level = status.toner_percent, .type = PAPPL_SUPPLY_TYPE_TONER_CARTRIDGE},
@@ -494,9 +494,13 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     papplPrinterSetDNSSDName(printer, airprint ? AIRPRINT_NAME : NULL);
+    papplPrinterSetMaxActiveJobs(printer, 8);
     papplSystemSetDNSSDName(system, NULL);
     papplSystemSetDefaultPrinterID(system, 1);
     papplSystemRun(system);
+    printer = papplSystemFindPrinter(system, NULL, 1, NULL);
+    if (printer != NULL)
+        papplPrinterDelete(printer);
     papplSystemDelete(system);
     return EXIT_SUCCESS;
 }

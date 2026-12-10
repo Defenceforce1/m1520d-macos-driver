@@ -10,6 +10,7 @@ enum {
     STATE_OFFSET = 9,
     TOTAL_PAGES_OFFSET = 80,
     FIRST_JAM = 0xba,
+    NO_FEED = 0xbd,
     LAST_JAM = 0xc0,
     COVER_OPEN = 0xc1,
     TONER_MISSING = 0xc5,
@@ -17,6 +18,8 @@ enum {
 
 static pappl_preason_t device_reason(unsigned state)
 {
+    if (state == NO_FEED)
+        return PAPPL_PREASON_MEDIA_NEEDED;
     if (state >= FIRST_JAM && state <= LAST_JAM)
         return PAPPL_PREASON_MEDIA_JAM;
 

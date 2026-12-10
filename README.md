@@ -18,7 +18,8 @@
 | 逐份打印 | macOS 打印队列已验证两份多页作业，并核对了页序 |
 | 整体亮度、低／中／高灰阶浓度 | 已在 macOS 打印队列验证变亮、变暗、分段浓度和恢复默认 |
 | 原生打印设置窗口 | 支持省粉、亮度和灰阶预览、分段浓度、旋转与跳过空白页。沿用已有设置 |
-| USB 打印状态 | 读取在线、缺纸、卡纸、开盖和一般设备故障。已读取实机就绪与扫描器归位故障码，其他故障提示通过模拟验证 |
+| USB 打印状态 | 读取在线、缺纸、进纸失败、卡纸、开盖和一般设备故障。已在实机验证离线和进纸失败 |
+| 缺纸等待和 USB 重连 | 已实机验证两种恢复路径。断开 USB 时接收作业，接回后自动送出。进纸故障期间保留后续作业，补纸并按「开始」后继续 |
 | 耗材 | 黑色碳粉与硒鼓剩余寿命百分比已从实机读取。低碳粉、更换碳粉盒和硒鼓寿命提醒通过模拟验证 |
 | 设备累计打印页数 | 读取打印机内置计数器。在实机上核对了一张双面纸增加两页 |
 | AirPrint 局域网打印 | iPhone 实机发现并打印一页。Apple Raster 双面报文已用模拟 USB 验证 |
@@ -74,6 +75,12 @@
 ```
 
 `./scripts/setup.sh status` 会输出 IPP 队列的状态和可读取的碳粉、硒鼓百分比。macOS 的耗材查看入口是「打印中心 → 打印机 → 打印机信息 → 耗材余量」。[Apple 打印中心使用指南](https://support.apple.com/zh-cn/guide/mac-help/mchl33bd189d/27/mac/27)
+
+### 缺纸或 USB 断开
+
+打印服务先把系统提交的 Apple Raster 或 PWG Raster 保存到本机队列，最多同时保留八个活动作业。USB 断开时可继续接收任务，接回后会自动发送。设备报告缺纸、进纸失败、卡纸或开盖时，尚未送进 USB 的任务会等待设备恢复。在等待时也可从打印队列取消任务。停止打印服务时会清理在该次运行中暂存的文件。
+
+补纸后如果设备仍提示进纸故障，可按机身「开始」键一次。实机测试中，按键后先前已交给打印机的测试页和 Mac 队列里等待的测试页各出了一张。空托盘可能直到开始进纸时才报错，先看恢复后的出纸情况再补打。USB 中途断开后，如果传输失败，可核对已印页再重打。[联想 M1520D 用户手册，第 82 页](https://pro.lenovoimage.com/Manuals/M100_Series_Manuals_20210518102743.pdf#page=87)
 
 如果 macOS 拦截下载的预编译程序，可以从源码在本机编译。安装脚本在当前用户的 `Library/Application Support/Lenovo M1520D Native` 目录保存服务日志。
 
@@ -191,8 +198,8 @@ ipptool -t ipp://127.0.0.1:28631/ipp/print /usr/share/cups/ipptool/get-printer-a
 社区 ZIP 中的应用使用临时签名。要制作正式签名的 DMG，准备有效的 Developer ID Application 签名证书，以及通过 `xcrun notarytool store-credentials` 保存在钥匙串的公证配置。对解压后的完整安装包运行以下命令，输出路径放在安装包目录之外。
 
 ```sh
-./scripts/notarize-release.sh ./m1520d-macos-driver-0.14.0-arm64 \
-  ./m1520d-macos-driver-0.14.0-arm64.dmg \
+./scripts/notarize-release.sh ./m1520d-macos-driver-0.15.0-arm64 \
+  ./m1520d-macos-driver-0.15.0-arm64.dmg \
   'Developer ID Application: Your Name (TEAMID)' m1520d-notary
 ```
 

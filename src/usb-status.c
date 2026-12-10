@@ -33,6 +33,22 @@ pappl_preason_t m1520d_usb_port_status(libusb_device_handle *handle)
     return reasons;
 }
 
+m1520d_printer_status_t m1520d_usb_read_status(libusb_device_handle *handle)
+{
+    m1520d_printer_status_t status = m1520d_unknown_status();
+    status.reasons = m1520d_usb_port_status(handle);
+    if (!(status.reasons & PAPPL_PREASON_OFFLINE)) {
+        unsigned char device_id[M1520D_DEVICE_ID_SIZE];
+        int count = libusb_control_transfer(handle, 0xa1, 0, 1, M1520D_PRINT_INTERFACE << 8,
+            device_id, sizeof(device_id), 1000);
+        if (count > 0)
+            m1520d_decode_device_id(&status, device_id, (size_t)count);
+        else if (count == LIBUSB_ERROR_NO_DEVICE)
+            status.reasons = PAPPL_PREASON_OFFLINE;
+    }
+    return status;
+}
+
 m1520d_printer_status_t m1520d_usb_status(void)
 {
     m1520d_printer_status_t status = m1520d_unknown_status();
@@ -42,16 +58,7 @@ m1520d_printer_status_t m1520d_usb_status(void)
     // Both queries use endpoint zero without taking the print interface.
     libusb_device_handle *handle = libusb_open_device_with_vid_pid(context, M1520D_USB_VENDOR, M1520D_USB_PRODUCT);
     if (handle != NULL) {
-        status.reasons = m1520d_usb_port_status(handle);
-        if (!(status.reasons & PAPPL_PREASON_OFFLINE)) {
-            unsigned char device_id[M1520D_DEVICE_ID_SIZE];
-            int count = libusb_control_transfer(handle, 0xa1, 0, 1, M1520D_PRINT_INTERFACE << 8,
-                device_id, sizeof(device_id), 1000);
-            if (count > 0)
-                m1520d_decode_device_id(&status, device_id, (size_t)count);
-            else if (count == LIBUSB_ERROR_NO_DEVICE)
-                status.reasons = PAPPL_PREASON_OFFLINE;
-        }
+        status = m1520d_usb_read_status(handle);
         libusb_close(handle);
     } else if (usb_present(context)) {
         status.reasons = PAPPL_PREASON_NONE;

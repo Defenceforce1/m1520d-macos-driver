@@ -1,0 +1,302 @@
+--- a/pappl/job-ipp.c
++++ b/pappl/job-ipp.c
+@@ -105,37 +105,6 @@
+   cups_array_t		*ra;		// Attributes to send in response
+ 
+ 
+-  // If we have a PWG or Apple raster file, process it directly or return
+-  // server-error-busy...
+-  if (!strcmp(job->format, "image/pwg-raster") || !strcmp(job->format, "image/urf"))
+-  {
+-    _papplRWLockRead(job->printer);
+-
+-    if (job->printer->processing_job)
+-    {
+-      papplClientRespondIPP(client, IPP_STATUS_ERROR_BUSY, "Currently printing another job.");
+-      _papplRWUnlock(job->printer);
+-      goto abort_job;
+-    }
+-    else if (job->printer->hold_new_jobs)
+-    {
+-      papplClientRespondIPP(client, IPP_STATUS_ERROR_NOT_ACCEPTING_JOBS, "Currently holding new jobs.");
+-      _papplRWUnlock(job->printer);
+-      goto abort_job;
+-    }
+-
+-    _papplRWLockWrite(job);
+-
+-    job->state = IPP_JSTATE_PENDING;
+-
+-    _papplRWUnlock(job);
+-    _papplRWUnlock(job->printer);
+-
+-    _papplJobProcessRaster(job, client);
+-
+-    goto complete_job;
+-  }
+-
+   // Create a file for the request data...
+   if ((job->fd = papplJobOpenFile(job, filename, sizeof(filename), client->system->directory, NULL, "w")) < 0)
+   {
+@@ -197,8 +166,6 @@
+ 
+   // Submit the job for processing...
+   _papplJobSubmitFile(job, filename);
+-
+-  complete_job:
+ 
+   // Return the job info...
+   papplClientRespondIPP(client, IPP_STATUS_OK, NULL);
+--- a/pappl/job-process.c
++++ b/pappl/job-process.c
+@@ -16,6 +16,7 @@
+ 
+ static const char *cups_cspace_string(cups_cspace_t cspace);
+ static bool	filter_raw(pappl_job_t *job, pappl_device_t *device);
++static void	process_raster(pappl_job_t *job);
+ static void	finish_job(pappl_job_t *job);
+ static bool	start_job(pappl_job_t *job);
+ 
+@@ -529,25 +530,31 @@
+   // Start processing the job...
+   if (start_job(job))
+   {
+-    // Do file-specific conversions...
+-    if ((filter = _papplSystemFindMIMEFilter(job->system, job->format, job->printer->driver_data.format)) == NULL)
+-      filter =_papplSystemFindMIMEFilter(job->system, job->format, "image/pwg-raster");
+-
+-    if (filter)
+-    {
+-      if (!(filter->cb)(job, job->printer->device, filter->cbdata))
+-	job->state = IPP_JSTATE_ABORTED;
+-    }
+-    else if (job->printer->driver_data.format && job->printer->driver_data.printfile_cb && !strcmp(job->format, job->printer->driver_data.format))
+-    {
+-      if (!filter_raw(job, job->printer->device))
+-	job->state = IPP_JSTATE_ABORTED;
+-    }
++    // Process the spooled raster using the same page callbacks as before.
++    if (!strcmp(job->format, "image/pwg-raster") || !strcmp(job->format, "image/urf"))
++      process_raster(job);
+     else
+     {
+-      // Abort a job we can't process...
+-      papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unable to process job with format '%s'.", job->format);
+-      job->state = IPP_JSTATE_ABORTED;
++      // Do file-specific conversions...
++      if ((filter = _papplSystemFindMIMEFilter(job->system, job->format, job->printer->driver_data.format)) == NULL)
++        filter =_papplSystemFindMIMEFilter(job->system, job->format, "image/pwg-raster");
++
++      if (filter)
++      {
++        if (!(filter->cb)(job, job->printer->device, filter->cbdata))
++          job->state = IPP_JSTATE_ABORTED;
++      }
++      else if (job->printer->driver_data.format && job->printer->driver_data.printfile_cb && !strcmp(job->format, job->printer->driver_data.format))
++      {
++        if (!filter_raw(job, job->printer->device))
++          job->state = IPP_JSTATE_ABORTED;
++      }
++      else
++      {
++        // Abort a job we can't process...
++        papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unable to process job with format '%s'.", job->format);
++        job->state = IPP_JSTATE_ABORTED;
++      }
+     }
+   }
+ 
+@@ -559,18 +566,17 @@
+ 
+ 
+ //
+-// '_papplJobProcessRaster()' - Process an Apple/PWG Raster file.
+-//
+-
+-void
+-_papplJobProcessRaster(
+-    pappl_job_t    *job,		// I - Job
+-    pappl_client_t *client)		// I - Client
++// 'process_raster()' - Process a spooled Apple/PWG Raster file.
++//
++
++static void
++process_raster(pappl_job_t *job)	// I - Job
+ {
+   pappl_printer_t	*printer = job->printer;
+ 					// Printer for job
+   pappl_pr_options_t	*options = NULL;// Job options
+   cups_raster_t		*ras = NULL;	// Raster stream
++  int			fd;		// Spool file descriptor
+   cups_page_header_t	header;		// Page header
+   unsigned		header_pages;	// Number of pages from page header
+   const unsigned char	*dither;	// Dither line
+@@ -588,16 +594,11 @@
+   unsigned		next_copy;	// Next copy boundary
+ 
+ 
+-  // Start processing the job...
+-  job->streaming = true;
+-
+-  if (!start_job(job))
+-    goto complete_job;
+-
+-  // Open the raster stream...
+-  if ((ras = cupsRasterOpenIO((cups_raster_cb_t)httpRead, client->http, CUPS_RASTER_READ)) == NULL)
+-  {
+-    papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unable to open raster stream from client - %s", cupsGetErrorString());
++  // The receiving client may already be disconnected.
++  if ((fd = open(job->filename, O_RDONLY)) < 0 ||
++      (ras = cupsRasterOpen(fd, CUPS_RASTER_READ)) == NULL)
++  {
++    papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unable to open spooled raster file.");
+     job->state = IPP_JSTATE_ABORTED;
+     goto complete_job;
+   }
+@@ -605,7 +606,7 @@
+   // Prepare options...
+   if (!cupsRasterReadHeader(ras, &header))
+   {
+-    papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unable to read raster stream from client - %s", cupsGetErrorString());
++    papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unable to read spooled raster file - %s", cupsGetErrorString());
+     job->state = IPP_JSTATE_ABORTED;
+     goto complete_job;
+   }
+@@ -641,11 +642,7 @@
+     if (job->is_canceled)
+       break;
+ 
+-    papplJobSetImpressionsCompleted(job, 1);
+-
+     papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Page %u raster data is %ux%ux%u (%s)", page + 1, header.cupsWidth, header.cupsHeight, header.cupsBitsPerPixel, cups_cspace_string(header.cupsColorSpace));
+-
+-    papplSystemAddEvent(printer->system, printer, job, PAPPL_EVENT_JOB_PROGRESS, NULL);
+ 
+     // Set options for this page...
+     papplJobDeletePrintOptions(options);
+@@ -823,6 +820,10 @@
+       break;
+     }
+ 
++    papplJobSetImpressionsCompleted(job, 1);
++
++    papplSystemAddEvent(printer->system, printer, job, PAPPL_EVENT_JOB_PROGRESS, NULL);
++
+     page ++;
+ 
+     if (page == next_copy)
+@@ -838,7 +839,7 @@
+     }
+     else if (y < header.cupsHeight)
+     {
+-      papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unable to read page from raster stream from client - %s", cupsGetErrorString());
++      papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unable to read page from spooled raster file - %s", cupsGetErrorString());
+       job->state = IPP_JSTATE_ABORTED;
+       break;
+     }
+@@ -860,19 +861,9 @@
+ 
+   papplJobDeletePrintOptions(options);
+ 
+-  if (httpGetState(client->http) == HTTP_STATE_POST_RECV)
+-  {
+-    // Flush excess data...
+-    char	buffer[8192];		// Read buffer
+-
+-    while (httpRead(client->http, buffer, sizeof(buffer)) > 0)
+-      ;				// Read all document data
+-  }
+-
+   cupsRasterClose(ras);
+-
+-  finish_job(job);
+-  return;
++  if (fd >= 0)
++    close(fd);
+ }
+ 
+ 
+@@ -1201,6 +1192,14 @@
+ 
+ 	printer->state      = IPP_PSTATE_STOPPED;
+ 	printer->state_time = time(NULL);
++	printer->state_reasons &= ~PAPPL_PREASON_DEVICE_STATUS;
++	printer->state_reasons |= PAPPL_PREASON_OFFLINE;
++
++	_papplRWLockWrite(job);
++	job->state_reasons |= PAPPL_JREASON_PRINTER_STOPPED;
++	_papplRWUnlock(job);
++
++	_papplSystemAddEventNoLock(printer->system, printer, job, PAPPL_EVENT_PRINTER_STATE_CHANGED, NULL);
+       }
+       else
+       {
+@@ -1233,6 +1232,12 @@
+     // Move the printer to the 'processing' state...
+     printer->state      = IPP_PSTATE_PROCESSING;
+     printer->state_time = time(NULL);
++    printer->state_reasons &= ~PAPPL_PREASON_OFFLINE;
++
++    _papplRWLockWrite(job);
++    job->state_reasons &= ~PAPPL_JREASON_PRINTER_STOPPED;
++    _papplRWUnlock(job);
++
+     ret                 = true;
+   }
+ 
+--- a/pappl/job-private.h
++++ b/pappl/job-private.h
+@@ -71,7 +71,6 @@
+ extern bool		_papplJobHoldNoLock(pappl_job_t *job, const char *username, const char *until, time_t until_time) _PAPPL_PRIVATE;
+ extern void		*_papplJobProcess(pappl_job_t *job) _PAPPL_PRIVATE;
+ extern void		_papplJobProcessIPP(pappl_client_t *client) _PAPPL_PRIVATE;
+-extern void		_papplJobProcessRaster(pappl_job_t *job, pappl_client_t *client) _PAPPL_PRIVATE;
+ extern const char	*_papplJobReasonString(pappl_jreason_t reason) _PAPPL_PRIVATE;
+ extern void		_papplJobReleaseNoLock(pappl_job_t *job, const char *username) _PAPPL_PRIVATE;
+ extern void		_papplJobRemoveFile(pappl_job_t *job) _PAPPL_PRIVATE;
+--- a/pappl/job.c
++++ b/pappl/job.c
+@@ -247,8 +247,8 @@
+ {
+   papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Removing job from history.");
+ 
+-  // Only remove the job file (document) if the job is in a terminating state...
+-  if (job->state >= IPP_JSTATE_CANCELED)
++  // Leave pending spool files only if this system saves state for a later run.
++  if (job->state >= IPP_JSTATE_CANCELED || !job->system->save_cb)
+     _papplJobRemoveFile(job);
+ 
+   // Free the rest of the job...
+--- a/pappl/printer-ipp.c
++++ b/pappl/printer-ipp.c
+@@ -77,7 +77,7 @@
+   if (!ra || cupsArrayFind(ra, "copies-supported"))
+   {
+     // Filter copies-supported value based on the document format...
+-    // (no copy support for streaming raster formats)
++    // Raster clients can lay out copies and collated sets themselves.
+     if (format && (!strcmp(format, "image/pwg-raster") || !strcmp(format, "image/urf")))
+       ippAddRange(client->response, IPP_TAG_PRINTER, "copies-supported", 1, 1);
+     else
+@@ -129,7 +129,7 @@
+   }
+ 
+   if (!ra || cupsArrayFind(ra, "job-spooling-supported"))
+-    ippAddString(client->response, IPP_TAG_PRINTER, IPP_CONST_TAG(IPP_TAG_KEYWORD), "job-spooling-supported", NULL, (printer->max_active_jobs == 1 || (format && (!strcmp(format, "image/pwg-raster") || !strcmp(format, "image/urf")))) ? "stream" : "spool");
++    ippAddString(client->response, IPP_TAG_PRINTER, IPP_CONST_TAG(IPP_TAG_KEYWORD), "job-spooling-supported", NULL, "spool");
+ 
+   if ((!ra || cupsArrayFind(ra, "label-mode-configured")) && data->mode_configured)
+     ippAddString(client->response, IPP_TAG_PRINTER, IPP_CONST_TAG(IPP_TAG_KEYWORD), "label-mode-configured", NULL, _papplLabelModeString(data->mode_configured));
+--- a/pappl/system.c
++++ b/pappl/system.c
+@@ -632,6 +632,10 @@
+       _papplLogOpenNoLock(system);
+       pthread_mutex_unlock(&system->log_mutex);
+     }
++
++    // Make signal-driven shutdown visible to worker threads waiting on a device.
++    if (sigterm_time)
++      papplSystemShutdown(system);
+ 
+     gettimeofday(&curtime, NULL);
+ 

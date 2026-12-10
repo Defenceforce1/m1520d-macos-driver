@@ -101,7 +101,7 @@ int main(void)
     check_status(70, 0xe5, PAPPL_PREASON_NONE, 70, PAPPL_PREASON_OTHER);
     for (unsigned char state = 0xba; state <= 0xc0; ++state)
         check_status(70, state, PAPPL_PREASON_OTHER | PAPPL_PREASON_MEDIA_EMPTY, 70,
-            PAPPL_PREASON_MEDIA_JAM | PAPPL_PREASON_MEDIA_EMPTY);
+            (state == 0xbd ? PAPPL_PREASON_MEDIA_NEEDED : PAPPL_PREASON_MEDIA_JAM) | PAPPL_PREASON_MEDIA_EMPTY);
     check_invalid();
     check_consumables();
     puts("IEEE 1284 fault states, toner and drum levels, and lifetime page count: OK");
