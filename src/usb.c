@@ -169,20 +169,30 @@ static pappl_preason_t port_status(libusb_device_handle *handle)
     return reasons;
 }
 
-pappl_preason_t m1520d_usb_reasons(void)
+m1520d_printer_status_t m1520d_usb_status(void)
 {
+    m1520d_printer_status_t status = {.reasons = PAPPL_PREASON_OFFLINE, .toner_percent = -1};
     struct connection usb = {0};
     if (libusb_init_context(&usb.context, NULL, 0) != LIBUSB_SUCCESS)
-        return PAPPL_PREASON_OFFLINE;
-    // GET_PORT_STATUS uses endpoint zero without taking the print interface.
+        return status;
+    // Both queries use endpoint zero without taking the print interface.
     usb.handle = libusb_open_device_with_vid_pid(usb.context, VENDOR_ID, PRODUCT_ID);
-    pappl_preason_t reasons;
-    if (usb.handle != NULL)
-        reasons = port_status(usb.handle);
-    else
-        reasons = usb_present(usb.context) ? PAPPL_PREASON_NONE : PAPPL_PREASON_OFFLINE;
+    if (usb.handle != NULL) {
+        status.reasons = port_status(usb.handle);
+        if (!(status.reasons & PAPPL_PREASON_OFFLINE)) {
+            unsigned char device_id[M1520D_DEVICE_ID_SIZE];
+            int count = libusb_control_transfer(usb.handle, 0xa1, 0, 1, PRINT_INTERFACE << 8,
+                device_id, sizeof(device_id), 1000);
+            if (count > 0)
+                m1520d_decode_device_id(&status, device_id, (size_t)count);
+            else if (count == LIBUSB_ERROR_NO_DEVICE)
+                status.reasons = PAPPL_PREASON_OFFLINE;
+        }
+    } else if (usb_present(usb.context)) {
+        status.reasons = PAPPL_PREASON_NONE;
+    }
     close_connection(&usb);
-    return reasons;
+    return status;
 }
 
 static pappl_preason_t usb_status(pappl_device_t *device)

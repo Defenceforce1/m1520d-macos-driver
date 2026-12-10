@@ -1,7 +1,8 @@
 #ifndef M1520D_USB_H
 #define M1520D_USB_H
 
-#include <pappl/pappl.h>
+#include "printer-status.h"
+
 #include <stdbool.h>
 
 #define M1520D_URI "m1520d-usb://local/print"
@@ -9,7 +10,7 @@
 
 void m1520d_register_usb(void);
 bool m1520d_probe_usb(void);
-pappl_preason_t m1520d_usb_reasons(void);
+m1520d_printer_status_t m1520d_usb_status(void);
 bool m1520d_usb_failed(pappl_device_t *device);
 
 #endif

@@ -34,17 +34,37 @@ static bool write_device(void *opaque, const void *data, size_t length)
     return papplDeviceWrite(device, data, length) == (ssize_t)length;
 }
 
+static const struct m1520d_media *find_media(const pappl_media_col_t *requested)
+{
+    for (size_t idx = 0; idx < m1520d_media_count; ++idx) {
+        const struct m1520d_media *media = &m1520d_media[idx];
+        if (strcmp(media->name, requested->size_name) == 0)
+            return media;
+        // A media-col with dimensions only can be imported under a CUPS-generated name.
+        pwg_media_t *pwg = pwgMediaForPWG(media->name);
+        if (pwg != NULL && pwg->width == requested->size_width && pwg->length == requested->size_length)
+            return media;
+    }
+    return NULL;
+}
+
 static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_t *device)
 {
+    const struct m1520d_media *media = find_media(&options->media);
+    if (media == NULL) {
+        papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unsupported paper size: %s", options->media.size_name);
+        return false;
+    }
     struct raster_job *state = calloc(1, sizeof(*state));
     if (state == NULL)
         return false;
+    state->media = media;
     state->duplex = options->sides != PAPPL_SIDES_ONE_SIDED;
     // The M1520D reverses the back-side feed for long-edge jobs.
     state->rotate_back = options->sides == PAPPL_SIDES_TWO_SIDED_LONG_EDGE;
     state->toner_save = options->print_quality == IPP_QUALITY_DRAFT;
-    if (state->duplex && strcmp(options->media.size_name, "iso_a4_210x297mm") != 0 &&
-        strcmp(options->media.size_name, "na_letter_8.5x11in") != 0) {
+    if (state->duplex && strcmp(media->name, "iso_a4_210x297mm") != 0 &&
+        strcmp(media->name, "na_letter_8.5x11in") != 0) {
         papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Automatic duplex requires A4 or Letter paper.");
         free(state);
         return false;
@@ -64,12 +84,9 @@ static bool start_page(pappl_job_t *job, pappl_pr_options_t *options,
     (void)device;
     (void)page;
     struct raster_job *state = papplJobGetData(job);
-    const struct m1520d_media *media = NULL;
-    for (size_t idx = 0; idx < m1520d_media_count; ++idx)
-        if (strcmp(m1520d_media[idx].name, options->media.size_name) == 0)
-            media = &m1520d_media[idx];
+    const struct m1520d_media *media = state->media;
     const cups_page_header2_t *header = &options->header;
-    if (media == NULL || header->cupsBitsPerPixel != 1 ||
+    if (header->cupsBitsPerPixel != 1 ||
         header->cupsColorSpace != CUPS_CSPACE_K || header->HWResolution[0] != PRINT_DPI ||
         header->HWResolution[1] != PRINT_DPI || header->cupsHeight < media->raster_height ||
         header->cupsWidth < 2 * (MARGIN_100TH_MM * PRINT_DPI / 2540)) {
@@ -79,7 +96,6 @@ static bool start_page(pappl_job_t *job, pappl_pr_options_t *options,
         state->failed = true;
         return false;
     }
-    state->media = media;
     state->crop_x = (MARGIN_100TH_MM * PRINT_DPI + 1270) / 2540;
     state->crop_y = (header->cupsHeight - media->raster_height) / 2;
     state->printable_width = header->cupsWidth - 2 * state->crop_x;
@@ -167,10 +183,16 @@ static bool end_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_
 
 static bool printer_status(pappl_printer_t *printer)
 {
-    const pappl_preason_t usb_reasons = PAPPL_PREASON_OFFLINE | PAPPL_PREASON_MEDIA_EMPTY | PAPPL_PREASON_OTHER;
-    pappl_preason_t reasons = m1520d_usb_reasons();
-    papplPrinterSetReasons(printer, reasons, usb_reasons);
-    return !(reasons & PAPPL_PREASON_OFFLINE);
+    const pappl_preason_t usb_reasons = PAPPL_PREASON_OFFLINE | PAPPL_PREASON_MEDIA_EMPTY |
+        PAPPL_PREASON_OTHER | PAPPL_PREASON_COVER_OPEN | PAPPL_PREASON_MEDIA_JAM |
+        PAPPL_PREASON_TONER_LOW | PAPPL_PREASON_TONER_EMPTY | PAPPL_PREASON_MARKER_SUPPLY_LOW |
+        PAPPL_PREASON_MARKER_SUPPLY_EMPTY;
+    m1520d_printer_status_t status = m1520d_usb_status();
+    papplPrinterSetReasons(printer, status.reasons, usb_reasons);
+    pappl_supply_t toner = {.color = PAPPL_SUPPLY_COLOR_BLACK, .description = "Black Toner",
+        .is_consumed = true, .level = status.toner_percent, .type = PAPPL_SUPPLY_TYPE_TONER_CARTRIDGE};
+    papplPrinterSetSupplies(printer, status.toner_percent >= 0 ? 1 : 0, &toner);
+    return !(status.reasons & PAPPL_PREASON_OFFLINE);
 }
 
 static bool driver_callback(pappl_system_t *system, const char *name, const char *uri,

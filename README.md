@@ -10,15 +10,17 @@
 | A4 黑白单面、600 × 600 dpi | 实机验证 |
 | A4 自动双面、长边翻转 | 实机验证，正反面方向正常 |
 | A4 自动双面、短边翻转 | 实机验证，沿短边上下翻时背面正向 |
-| A4、Letter、A5、A6、JIS B5、JIS B6、Executive | 已实现纸型参数。A4 已实机验证，其余通过离线报文检查 |
+| A4、Letter、A5、A6、JIS B5、JIS B6、Executive、16K（185 × 260 mm） | A4 已实机验证，其余通过离线报文检查。16K 已通过模拟 USB 的 IPP 作业验证 |
 | 多份、草稿省粉 | 已实现。草稿使用此驱动自己的省粉处理。尚未完成实机验收 |
-| USB 打印状态 | 读取在线、缺纸和一般设备错误。已读取实机就绪状态，缺纸提示通过模拟验证 |
+| USB 打印状态 | 读取在线、缺纸、卡纸、开盖和一般设备故障。已读取实机就绪与扫描器归位故障码，其他故障提示通过模拟验证 |
+| 耗材 | 黑色碳粉百分比已实机验证。低碳粉、更换碳粉盒和硒鼓寿命提醒通过模拟验证 |
 | AirPrint 局域网打印 | iPhone 实机发现并打印一页。Apple Raster 双面报文已用模拟 USB 验证 |
 | 「图像捕捉」平板扫描、A4、灰度或彩色、150／300／600 dpi | 灰度 150、300 dpi 和彩色 600 dpi 已实机验证。六种组合均通过模拟 USB 测试 |
-| 碳粉和硒鼓余量、卡纸和开盖的分别识别、1200 × 600 dpi 打印、原厂纸张类型及图像微调选项 | 尚未实现 |
 | macOS 28 | 目标系统。待正式版本可用后验证 |
 
 自动双面适用于 A4 和 Letter。基础安装要求 macOS 27.2 或更新版本。此项目是社区驱动，适用机型为 M1520D。
+
+原厂选项中，1200 × 600 dpi、再生纸和厚纸模式、亮度和分段黑色浓度、图像旋转、逐份打印与跳过空白页仍待实现。硒鼓百分比仍待核实。
 
 ## 扫描
 
@@ -46,6 +48,8 @@
 ./scripts/setup.sh uninstall
 ```
 
+`./scripts/setup.sh status` 会输出 IPP 队列的状态与黑色碳粉百分比。macOS 的耗材查看入口是「打印中心 → 打印机 → 打印机信息 → 耗材余量」。[Apple 打印中心使用指南](https://support.apple.com/zh-cn/guide/mac-help/mchl33bd189d/27/mac/27)
+
 如果 macOS 拦截下载的预编译程序，可以从源码在本机编译。安装脚本在当前用户的 `Library/Application Support/Lenovo M1520D Native` 目录保存服务日志。
 
 ## AirPrint 局域网打印
@@ -68,7 +72,7 @@
 ```sh
 make deps
 make all scan
-make test
+make test test-status
 ./build/m1520d-printer probe
 ```
 
@@ -84,7 +88,7 @@ make test
 ipptool -t ipp://127.0.0.1:28631/ipp/print /usr/share/cups/ipptool/get-printer-attributes.test
 ```
 
-`tests/test_document.py` 可生成带页码标签的 A4 测试 PDF。`make test` 检查七种纸型的 LHPL 报文长度、校验和、双面开关和份数字段。
+`tests/test_document.py` 可生成带页码标签的 A4 测试 PDF。`make test` 检查八种纸型的 LHPL 报文长度、校验和、双面开关和份数字段。`make test-status` 检查 IEEE 1284 状态包解析、碳粉百分比和故障状态映射。
 
 ## 源码来源和许可证
 

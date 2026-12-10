@@ -108,7 +108,14 @@ uninstall)
     ;;
 status)
     /usr/bin/lpstat -v "$QUEUE"
-    ipptool -q -T 2 "$URI" /usr/share/cups/ipptool/get-printer-attributes.test
+    if ! attributes=$(ipptool -tv -T 4 "$URI" /usr/share/cups/ipptool/get-printer-attributes.test); then
+        printf '%s\n' "$attributes" >&2
+        exit 1
+    fi
+    printf '%s\n' "$attributes" | awk '
+        $1 == "printer-state-reasons" { print "Printer status: " $4 }
+        $1 == "marker-levels" { print "Black toner: " $4 "%" }
+    '
     ;;
 *) echo "Usage: $0 [install [--airprint]|status|uninstall]" >&2; exit 2 ;;
 esac

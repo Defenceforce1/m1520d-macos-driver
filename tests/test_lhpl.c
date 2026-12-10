@@ -62,6 +62,6 @@ int main(void)
         assert(lhpl_end_job(write_output, &output));
         free(bitmap);
     }
-    puts("LHPL frames, copies, duplex header, and seven media profiles: OK");
+    printf("LHPL frames, copies, duplex header, and %zu media profiles: OK\n", m1520d_media_count);
     return 0;
 }

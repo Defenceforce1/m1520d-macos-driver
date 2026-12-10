@@ -14,6 +14,7 @@ const struct m1520d_media m1520d_media[] = {
     {"jis_b5_182x257mm", 4608, 5877, 1820, 2571},
     {"jis_b6_128x182mm", 3072, 4102, 1280, 1820},
     {"na_executive_7.25x10.5in", 4608, 6102, 1841, 2667},
+    {"om_16k_185x260mm", 4608, 5943, 1848, 2599},
 };
 const size_t m1520d_media_count = sizeof(m1520d_media) / sizeof(m1520d_media[0]);
 
