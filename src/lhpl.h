@@ -7,6 +7,7 @@
 
 #define M1520D_BASE_DPI 600u
 #define M1520D_HIGH_DPI 1200u
+#define M1520D_MARGIN_100TH_MM 420
 
 typedef enum m1520d_paper_type {
     M1520D_PAPER_PLAIN = 1,
@@ -17,6 +18,7 @@ typedef enum m1520d_paper_type {
 struct m1520d_media {
     const char *name;
     unsigned raster_width;
+    unsigned raster_width_high;
     unsigned raster_height;
     uint16_t width_tenth_mm;
     uint16_t height_tenth_mm;
@@ -24,6 +26,13 @@ struct m1520d_media {
 
 extern const struct m1520d_media m1520d_media[];
 extern const size_t m1520d_media_count;
+
+bool m1520d_custom_media(int width, int length, struct m1520d_media *media);
+
+static inline unsigned m1520d_raster_width(const struct m1520d_media *media, unsigned dpi)
+{
+    return dpi == M1520D_HIGH_DPI ? media->raster_width_high : media->raster_width;
+}
 
 typedef bool (*lhpl_write_fn)(void *context, const void *data, size_t length);
 

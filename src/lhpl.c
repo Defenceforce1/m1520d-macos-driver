@@ -7,16 +7,49 @@
 #include <string.h>
 
 const struct m1520d_media m1520d_media[] = {
-    {"iso_a4_210x297mm", 5120, 6818, 2099, 2970},
-    {"na_letter_8.5x11in", 5120, 6402, 2159, 2794},
-    {"iso_a5_148x210mm", 3584, 4760, 1481, 2099},
-    {"iso_a6_105x148mm", 2560, 3302, 1047, 1481},
-    {"jis_b5_182x257mm", 4608, 5877, 1820, 2571},
-    {"jis_b6_128x182mm", 3072, 4102, 1280, 1820},
-    {"na_executive_7.25x10.5in", 4608, 6102, 1841, 2667},
-    {"om_16k_185x260mm", 4608, 5943, 1848, 2599},
+    {"iso_a4_210x297mm", 5120, 10240, 6818, 2099, 2970},
+    {"na_letter_8.5x11in", 5120, 10240, 6402, 2159, 2794},
+    {"iso_a5_148x210mm", 3584, 7168, 4760, 1481, 2099},
+    {"iso_a6_105x148mm", 2560, 5120, 3302, 1047, 1481},
+    {"jis_b5_182x257mm", 4608, 9216, 5877, 1820, 2571},
+    {"jis_b6_128x182mm", 3072, 6144, 4102, 1280, 1820},
+    {"na_executive_7.25x10.5in", 4608, 9216, 6102, 1841, 2667},
+    {"om_16k_185x260mm", 4608, 9216, 5943, 1848, 2599},
 };
 const size_t m1520d_media_count = sizeof(m1520d_media) / sizeof(m1520d_media[0]);
+
+static unsigned round_raster_width(unsigned points, unsigned dpi)
+{
+    // The engine row pitch is a multiple of 512 pixels at either resolution.
+    const unsigned block = 512;
+    return (points * dpi + 72 * block - 1) / (72 * block) * block;
+}
+
+bool m1520d_custom_media(int width, int length, struct m1520d_media *media)
+{
+    // Paper dimensions use IPP units (hundredths of a millimeter).
+    // Keep these bounds in sync with the advertised custom media range.
+    const int min_width = 10000;
+    // A macOS queue can send the minimum width rounded down to whole points.
+    if (width == min_width * 72 / 2540 * 2540 / 72)
+        width = min_width;
+    if (width < min_width || width > 21590 || length < 12700 || length > 29700)
+        return false;
+
+    // The OEM filter takes the row pitch and sheet dimensions from whole
+    // PostScript points. The printable height uses the original sheet length.
+    unsigned width_points = (unsigned)width * 72 / 2540;
+    unsigned length_points = (unsigned)length * 72 / 2540;
+    *media = (struct m1520d_media) {
+        .name = NULL,
+        .raster_width = round_raster_width(width_points, M1520D_BASE_DPI),
+        .raster_width_high = round_raster_width(width_points, M1520D_HIGH_DPI),
+        .raster_height = ((length - 2 * M1520D_MARGIN_100TH_MM) * M1520D_BASE_DPI + 1270) / 2540,
+        .width_tenth_mm = width_points * 254 / 72,
+        .height_tenth_mm = length_points * 254 / 72,
+    };
+    return true;
+}
 
 static void store_le(unsigned char *target, uint32_t value, unsigned bytes)
 {
@@ -90,7 +123,7 @@ bool lhpl_print_page(lhpl_write_fn write, void *context, const struct m1520d_med
     if ((dpi != M1520D_BASE_DPI && dpi != M1520D_HIGH_DPI) ||
         paper_type < M1520D_PAPER_PLAIN || paper_type > M1520D_PAPER_THICK)
         return false;
-    unsigned width = media->raster_width * (dpi / M1520D_BASE_DPI);
+    unsigned width = m1520d_raster_width(media, dpi);
     unsigned height = media->raster_height;
     unsigned stride = width / 8;
     struct buffer compressed = {0};

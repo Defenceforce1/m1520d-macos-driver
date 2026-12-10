@@ -12,7 +12,6 @@
 #include <sys/stat.h>
 
 #define DEFAULT_PORT 18631
-#define MARGIN_100TH_MM 420
 #define MODEL "Lenovo M1520D"
 #define DRIVER "lenovo-m1520d"
 #define AIRPRINT_NAME MODEL " (AirPrint)"
@@ -35,7 +34,7 @@ static const char *const paper_types[] = {
 };
 
 struct raster_job {
-    const struct m1520d_media *media;
+    struct m1520d_media media;
     m1520d_paper_type_t paper_type;
     unsigned char *bitmap;
     unsigned char *first_row;
@@ -62,18 +61,28 @@ static bool write_device(void *opaque, const void *data, size_t length)
     return papplDeviceWrite(device, data, length) == (ssize_t)length;
 }
 
-static const struct m1520d_media *find_media(const pappl_media_col_t *requested)
+static bool resolve_media(const pappl_media_col_t *requested, struct m1520d_media *result)
 {
     for (size_t idx = 0; idx < m1520d_media_count; ++idx) {
         const struct m1520d_media *media = &m1520d_media[idx];
-        if (strcmp(media->name, requested->size_name) == 0)
-            return media;
-        // A media-col with dimensions only can be imported under a CUPS-generated name.
         pwg_media_t *pwg = pwgMediaForPWG(media->name);
-        if (pwg != NULL && pwg->width == requested->size_width && pwg->length == requested->size_length)
-            return media;
+        if (pwg != NULL && pwg->width == requested->size_width && pwg->length == requested->size_length) {
+            *result = *media;
+            return true;
+        }
     }
-    return NULL;
+    return m1520d_custom_media(requested->size_width, requested->size_length, result);
+}
+
+static bool raster_matches_media(const cups_page_header2_t *header, const pappl_media_col_t *media)
+{
+    unsigned x_dpi = header->HWResolution[0], y_dpi = header->HWResolution[1];
+    // Allow one PostScript point of rounding in the client's rasterizer.
+    unsigned width = (unsigned)media->size_width * x_dpi / 2540;
+    unsigned length = (unsigned)media->size_length * y_dpi / 2540;
+    unsigned x_tolerance = (x_dpi + 71) / 72, y_tolerance = (y_dpi + 71) / 72;
+    return header->cupsWidth >= width - x_tolerance && header->cupsWidth <= width + x_tolerance &&
+        header->cupsHeight >= length - y_tolerance && header->cupsHeight <= length + y_tolerance;
 }
 
 static m1520d_paper_type_t find_paper_type(const char *type)
@@ -140,8 +149,8 @@ static m1520d_toner_mode_t read_toner_mode(pappl_job_t *job, bool draft)
 static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_t *device)
 {
     (void)device;
-    const struct m1520d_media *media = find_media(&options->media);
-    if (media == NULL) {
+    struct m1520d_media media;
+    if (!resolve_media(&options->media, &media)) {
         papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unsupported paper size: %s", options->media.size_name);
         return false;
     }
@@ -164,8 +173,8 @@ static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
     // The M1520D reverses the back-side feed for long-edge jobs.
     state->rotate_back = options->sides == PAPPL_SIDES_TWO_SIDED_LONG_EDGE;
     state->toner_mode = read_toner_mode(job, options->print_quality == IPP_QUALITY_DRAFT);
-    if (state->duplex && strcmp(media->name, "iso_a4_210x297mm") != 0 &&
-        strcmp(media->name, "na_letter_8.5x11in") != 0) {
+    if (duplex && (media.name == NULL || (strcmp(media.name, "iso_a4_210x297mm") != 0 &&
+        strcmp(media.name, "na_letter_8.5x11in") != 0))) {
         papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Automatic duplex requires A4 or Letter paper.");
         free(state);
         return false;
@@ -200,12 +209,12 @@ static bool start_page(pappl_job_t *job, pappl_pr_options_t *options,
     (void)device;
     (void)page;
     struct raster_job *state = papplJobGetData(job);
-    const struct m1520d_media *media = state->media;
+    const struct m1520d_media *media = &state->media;
     const cups_page_header2_t *header = &options->header;
     unsigned x_dpi = header->HWResolution[0], y_dpi = header->HWResolution[1];
     unsigned row_scale = y_dpi == M1520D_HIGH_DPI ? 2 : 1;
-    unsigned crop_x = (MARGIN_100TH_MM * x_dpi + 1270) / 2540;
-    unsigned engine_width = media->raster_width * (x_dpi == M1520D_HIGH_DPI ? 2 : 1);
+    unsigned crop_x = (M1520D_MARGIN_100TH_MM * x_dpi + 1270) / 2540;
+    unsigned engine_width = m1520d_raster_width(media, x_dpi);
     bool mono = header->cupsColorSpace == CUPS_CSPACE_K;
     bool gray = header->cupsColorSpace == CUPS_CSPACE_SW || header->cupsColorSpace == CUPS_CSPACE_W;
     bool packed_black = header->cupsBitsPerPixel == 1 && mono;
@@ -215,7 +224,9 @@ static bool start_page(pappl_job_t *job, pappl_pr_options_t *options,
         (y_dpi != M1520D_BASE_DPI && !(x_dpi == M1520D_HIGH_DPI && y_dpi == M1520D_HIGH_DPI)) ||
         (state->x_dpi != 0 && state->x_dpi != x_dpi) ||
         header->cupsHeight < media->raster_height * row_scale ||
-        header->cupsWidth <= 2 * crop_x || header->cupsWidth > engine_width) {
+        header->cupsWidth <= 2 * crop_x || header->cupsWidth - 2 * crop_x > engine_width ||
+        (media->name != NULL && header->cupsWidth > engine_width) ||
+        (media->name == NULL && !raster_matches_media(header, &options->media))) {
         papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Unsupported page: %s, %ux%ux%u, %ux%u dpi",
             options->media.size_name, header->cupsWidth, header->cupsHeight,
             header->cupsBitsPerPixel, header->HWResolution[0], header->HWResolution[1]);
@@ -243,7 +254,7 @@ static bool raster_line(pappl_job_t *job, pappl_pr_options_t *options,
     struct raster_job *state = papplJobGetData(job);
     if (state->failed)
         return false;
-    if (row < state->crop_y || row - state->crop_y >= state->media->raster_height * state->row_scale)
+    if (row < state->crop_y || row - state->crop_y >= state->media.raster_height * state->row_scale)
         return true;
     unsigned input_y = row - state->crop_y;
     unsigned y = input_y / state->row_scale;
@@ -286,7 +297,7 @@ static void rotate_image(struct raster_job *state)
 {
     // Rotate only the printable rectangle, excluding the engine's padded columns.
     unsigned width = state->printable_width;
-    unsigned height = state->media->raster_height;
+    unsigned height = state->media.raster_height;
     unsigned stride = state->stride;
     for (size_t index = 0; index < (size_t)width * height / 2; ++index) {
         unsigned x = (unsigned)(index % width);
@@ -306,7 +317,7 @@ static void rotate_image(struct raster_job *state)
 
 static bool page_is_blank(const struct raster_job *state)
 {
-    size_t size = (size_t)state->stride * state->media->raster_height;
+    size_t size = (size_t)state->stride * state->media.raster_height;
     for (size_t i = 0; i < size; ++i)
         if (state->bitmap[i] != 0)
             return false;
@@ -326,7 +337,7 @@ static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
     pappl_device_t *device, unsigned page)
 {
     struct raster_job *state = papplJobGetData(job);
-    bool ok = !state->failed && state->rows == state->media->raster_height;
+    bool ok = !state->failed && state->rows == state->media.raster_height;
     if (ok && !papplJobIsCanceled(job)) {
         if (state->skip_blank && page_is_blank(state)) {
             papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Skipped blank page %u.", page + 1);
@@ -343,7 +354,7 @@ static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
             if (ok && state->rotate_pages != rotate_back)
                 rotate_image(state);
             if (ok) {
-                ok = lhpl_print_page(write_device, device, state->media, state->x_dpi, state->paper_type, state->bitmap);
+                ok = lhpl_print_page(write_device, device, &state->media, state->x_dpi, state->paper_type, state->bitmap);
                 // PAPPL may buffer small writes. Count the page only after the USB transfer.
                 papplDeviceFlush(device);
             }
@@ -433,10 +444,12 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
     driver->sides_supported = PAPPL_SIDES_ONE_SIDED | PAPPL_SIDES_TWO_SIDED_LONG_EDGE |
         PAPPL_SIDES_TWO_SIDED_SHORT_EDGE;
     driver->sides_default = PAPPL_SIDES_ONE_SIDED;
-    driver->left_right = driver->bottom_top = MARGIN_100TH_MM;
+    driver->left_right = driver->bottom_top = M1520D_MARGIN_100TH_MM;
     driver->num_media = (int)m1520d_media_count;
     for (size_t idx = 0; idx < m1520d_media_count; ++idx)
         driver->media[idx] = m1520d_media[idx].name;
+    driver->media[driver->num_media++] = "custom_min_100x127mm";
+    driver->media[driver->num_media++] = "custom_max_215.9x297mm";
     driver->num_source = driver->num_bin = 1;
     driver->source[0] = "main";
     driver->num_type = (int)(sizeof(paper_types) / sizeof(paper_types[0]));
@@ -450,8 +463,8 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
     snprintf(ready->type, sizeof(ready->type), "%s", driver->type[0]);
     ready->size_width = a4->width;
     ready->size_length = a4->length;
-    ready->left_margin = ready->right_margin = MARGIN_100TH_MM;
-    ready->top_margin = ready->bottom_margin = MARGIN_100TH_MM;
+    ready->left_margin = ready->right_margin = M1520D_MARGIN_100TH_MM;
+    ready->top_margin = ready->bottom_margin = M1520D_MARGIN_100TH_MM;
     driver->media_default = *ready;
     *attributes = ippNew();
     if (*attributes == NULL)

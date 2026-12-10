@@ -13,6 +13,7 @@
 | A4 自动双面、短边翻转 | 实机验证，沿短边上下翻时背面正向 |
 | 图像旋转 180°、单面跳过空白页 | 在 macOS 队列和模拟 USB 上验证。长短边双面均保留空白页和原页序 |
 | A4、Letter、A5、A6、JIS B5、JIS B6、Executive、16K（185 × 260 mm） | A4 已实机验证。八种纸型均通过模拟 USB 的 IPP 栅格测试，两档分辨率的报文尺寸与原厂驱动一致，距纸边 6 mm 的标记可保留 |
+| 自定义纸张 | 宽 100–215.9 mm、长 127–297 mm，支持单面和两档分辨率。已通过 macOS 打印队列和模拟 USB 验证，实机走纸待验证 |
 | 普通纸、再生纸、厚纸 | 在 macOS 队列和模拟 USB 上核对三种纸张类型。再生纸和厚纸的实际走纸仍待验证 |
 | 多份、草稿、独立省粉开关 | 省粉可与普通或高质量打印组合。实心黑块的栅格点覆盖率已对照原厂驱动验证 |
 | 逐份打印 | macOS 打印队列已验证两份多页作业，并核对了页序 |
@@ -32,7 +33,7 @@
 
 ## 与原厂驱动的差距
 
-原厂 Mac 打印驱动列出的纸张、分辨率、黑白输出、旋转、省粉、亮度、分段浓度、逐份打印、双面和跳过空白页均有对应功能。省粉、亮度、分段浓度、旋转和跳过空白页可在独立的 Mac 设置窗口中调整。
+原厂 Mac 打印驱动列出的标准纸张、自定义纸张、分辨率、黑白输出、旋转、省粉、亮度、分段浓度、逐份打印、双面和跳过空白页均有对应功能。省粉、亮度、分段浓度、旋转和跳过空白页可在独立的 Mac 设置窗口中调整。
 
 原厂扫描软件的逐页采集、预览、排序和合并 PDF 可在多页扫描窗口完成。硒鼓百分比和累计打印页数可在设置窗口的「设备信息」中查看。[联想扫描软件说明](https://iknow.lenovo.com.cn/detail/189859)
 
@@ -107,6 +108,12 @@ lp -d Lenovo_M1520D_Native -o print-quality=5 document.pdf
 ```
 
 普通质量使用 600 × 600 dpi。驱动接受 1200 × 600 dpi 的 PWG Raster，也接受客户端生成的 1200 × 1200 dpi Apple Raster。处理 Apple Raster 时，驱动先合并相邻的两行，再做半色调处理，最终以 1200 × 600 dpi 送入打印机。实际输出分辨率依客户端提交的栅格数据决定。
+
+## 自定义纸张
+
+用新版安装包运行 `./scripts/setup.sh install` 可更新服务和 Mac 上的打印队列。已启用 AirPrint 的用户可用 `./scripts/setup.sh install --airprint` 更新并继续共享。
+
+在打印对话框选择「Lenovo M1520D (Native)」，从「纸张大小」打开「管理自定大小」。输入纸张短边宽度 100–215.9 mm、长边长度 127–297 mm，四边各预留至少 4.2 mm。放入对应尺寸的纸并选择单面。macOS 队列可能按整磅值换算尺寸，存在不足 0.4 mm 的取整差异。[Apple 自定纸张大小说明](https://support.apple.com/zh-cn/guide/mac-help/mchlp15541/mac)
 
 ## 纸张类型
 
@@ -200,8 +207,8 @@ ipptool -t ipp://127.0.0.1:28631/ipp/print /usr/share/cups/ipptool/get-printer-a
 社区 ZIP 中的应用使用临时签名。要制作正式签名的 DMG，准备有效的 Developer ID Application 签名证书，以及通过 `xcrun notarytool store-credentials` 保存在钥匙串的公证配置。对解压后的完整安装包运行以下命令，输出路径放在安装包目录之外。
 
 ```sh
-./scripts/notarize-release.sh ./m1520d-macos-driver-0.15.1-arm64 \
-  ./m1520d-macos-driver-0.15.1-arm64.dmg \
+./scripts/notarize-release.sh ./m1520d-macos-driver-0.16.0-arm64 \
+  ./m1520d-macos-driver-0.16.0-arm64.dmg \
   'Developer ID Application: Your Name (TEAMID)' m1520d-notary
 ```
 

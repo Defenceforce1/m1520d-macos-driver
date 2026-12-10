@@ -1,0 +1,222 @@
+--- a/pappl/printer-ipp.c
++++ b/pappl/printer-ipp.c
+@@ -1968,6 +1968,63 @@
+ 
+ 
+ //
++// Match a media-size against both named sheets and advertised custom ranges.
++//
++
++static bool
++dimension_supported(ipp_attribute_t *dim, int value)
++{
++  if (ippContainsInteger(dim, value))
++    return (true);
++
++  if (ippGetValueTag(dim) == IPP_TAG_RANGE)
++  {
++    int lower = ippGetRange(dim, 0, NULL);
++
++    // macOS queues can truncate to whole PostScript points and truncate
++    // again when converting those points back to IPP units.
++    return (lower > 0 && value == (int64_t)lower * 72 / 2540 * 2540 / 72);
++  }
++  return (false);
++}
++
++static bool
++media_dimensions_supported(ipp_t *attrs, int width, int length)
++{
++  ipp_attribute_t *supported = ippFindAttribute(attrs, "media-size-supported", IPP_TAG_BEGIN_COLLECTION);
++
++  for (cups_len_t i = 0, count = ippGetCount(supported); i < count; i ++)
++  {
++    ipp_t           *size = ippGetCollection(supported, i);
++    ipp_attribute_t *x_dim = ippFindAttribute(size, "x-dimension", IPP_TAG_ZERO),
++                    *y_dim = ippFindAttribute(size, "y-dimension", IPP_TAG_ZERO);
++
++    if (dimension_supported(x_dim, width) && dimension_supported(y_dim, length))
++      return (true);
++  }
++  return (false);
++}
++
++static bool
++media_name_supported(ipp_t *attrs, const char *name)
++{
++  ipp_attribute_t *supported = ippFindAttribute(attrs, "media-supported", IPP_TAG_KEYWORD);
++
++  if (name && ippContainsString(supported, name))
++    return (true);
++
++  if (name && !strncmp(name, "custom_", 7))
++  {
++    pwg_media_t *media = pwgMediaForPWG(name);
++    return (media && media_dimensions_supported(attrs, media->width, media->length));
++  }
++
++  return (false);
++}
++
++
++//
++//
+ // 'valid_job_attributes()' - Determine whether the job attributes are valid.
+ //
+ // When one or more job attributes are invalid, this function adds a suitable
+@@ -2164,9 +2221,7 @@
+     }
+     else
+     {
+-      supported = ippFindAttribute(client->printer->driver_attrs, "media-supported", IPP_TAG_KEYWORD);
+-
+-      if (!ippContainsString(supported, ippGetString(attr, 0, NULL)))
++      if (!media_name_supported(client->printer->driver_attrs, ippGetString(attr, 0, NULL)))
+       {
+         if (exact)
+         {
+@@ -2189,8 +2244,6 @@
+     ipp_attribute_t	*member,	// Member attribute
+ 			*x_dim,		// x-dimension
+ 			*y_dim;		// y-dimension
+-    int			x_value,	// y-dimension value
+-			y_value;	// x-dimension value
+ 
+     if (ippGetCount(attr) != 1 || ippGetValueTag(attr) != IPP_TAG_BEGIN_COLLECTION)
+     {
+@@ -2200,7 +2253,7 @@
+ 
+     col = ippGetCollection(attr, 0);
+ 
+-    if ((member = ippFindAttribute(col, "media-size-name", IPP_TAG_ZERO)) != NULL)
++    if (!ippFindAttribute(col, "media-size", IPP_TAG_ZERO) && (member = ippFindAttribute(col, "media-size-name", IPP_TAG_ZERO)) != NULL)
+     {
+       if (ippGetCount(member) != 1 || (ippGetValueTag(member) != IPP_TAG_NAME && ippGetValueTag(member) != IPP_TAG_NAMELANG && ippGetValueTag(member) != IPP_TAG_KEYWORD))
+       {
+@@ -2209,9 +2262,7 @@
+       }
+       else
+       {
+-	supported = ippFindAttribute(client->printer->driver_attrs, "media-supported", IPP_TAG_KEYWORD);
+-
+-	if (!ippContainsString(supported, ippGetString(member, 0, NULL)))
++	if (!media_name_supported(client->printer->driver_attrs, ippGetString(member, 0, NULL)))
+ 	{
+ 	  if (exact)
+ 	  {
+@@ -2226,9 +2277,9 @@
+ 	}
+       }
+     }
+-    else if ((member = ippFindAttribute(col, "media-size", IPP_TAG_BEGIN_COLLECTION)) != NULL)
+-    {
+-      if (ippGetCount(member) != 1)
++    else if ((member = ippFindAttribute(col, "media-size", IPP_TAG_ZERO)) != NULL)
++    {
++      if (ippGetCount(member) != 1 || ippGetValueTag(member) != IPP_TAG_BEGIN_COLLECTION)
+       {
+ 	papplClientRespondIPPUnsupported(client, attr);
+ 	valid = false;
+@@ -2242,35 +2293,17 @@
+ 	  papplClientRespondIPPUnsupported(client, attr);
+ 	  valid = false;
+ 	}
+-	else
++	else if (!media_dimensions_supported(client->printer->driver_attrs, ippGetInteger(x_dim, 0), ippGetInteger(y_dim, 0)))
+ 	{
+-	  x_value   = ippGetInteger(x_dim, 0);
+-	  y_value   = ippGetInteger(y_dim, 0);
+-	  supported = ippFindAttribute(client->printer->driver_attrs, "media-size-supported", IPP_TAG_BEGIN_COLLECTION);
+-	  count     = ippGetCount(supported);
+-
+-	  for (i = 0; i < count ; i ++)
++	  if (exact)
+ 	  {
+-	    size  = ippGetCollection(supported, i);
+-	    x_dim = ippFindAttribute(size, "x-dimension", IPP_TAG_ZERO);
+-	    y_dim = ippFindAttribute(size, "y-dimension", IPP_TAG_ZERO);
+-
+-	    if (ippContainsInteger(x_dim, x_value) && ippContainsInteger(y_dim, y_value))
+-	      break;
++	    papplClientRespondIPPUnsupported(client, attr);
++	    valid = false;
+ 	  }
+-
+-	  if (i >= count)
++	  else
+ 	  {
+-	    if (exact)
+-	    {
+-	      papplClientRespondIPPUnsupported(client, attr);
+-	      valid = false;
+-	    }
+-	    else
+-	    {
+-	      _papplClientRespondIPPIgnored(client, attr);
+-	      ippDeleteAttribute(client->request, attr);
+-	    }
++	    _papplClientRespondIPPIgnored(client, attr);
++	    ippDeleteAttribute(client->request, attr);
+ 	  }
+ 	}
+       }
+--- a/pappl/printer-support.c
++++ b/pappl/printer-support.c
+@@ -548,22 +548,30 @@
+ 			*type = ippFindAttribute(col, "media-type", IPP_TAG_ZERO);
+ 
+ 
+-  if (size_name)
++  // Explicit dimensions are authoritative. libcups can return a nearby
++  // standard size when asked to look up a custom size by dimensions.
++  if (x_dimension && y_dimension && ippGetInteger(x_dimension, 0) > 0 && ippGetInteger(y_dimension, 0) > 0)
++  {
++    media->size_width  = ippGetInteger(x_dimension, 0);
++    media->size_length = ippGetInteger(y_dimension, 0);
++
++    pwg_media_t	*pwg_media = pwgMediaForSize(media->size_width, media->size_length);
++
++    media->size_name[0] = '\0';
++    if (pwg_media)
++      papplCopyString(media->size_name, pwg_media->pwg, sizeof(media->size_name));
++  }
++  else if (size_name)
+   {
+     const char	*pwg_name = ippGetString(size_name, 0, NULL);
+-    pwg_media_t	*pwg_media = pwgMediaForPWG(pwg_name);
+-
+-    papplCopyString(media->size_name, pwg_name, sizeof(media->size_name));
+-    media->size_width  = pwg_media->width;
+-    media->size_length = pwg_media->length;
+-  }
+-  else if (x_dimension && y_dimension)
+-  {
+-    pwg_media_t	*pwg_media = pwgMediaForSize(ippGetInteger(x_dimension, 0), ippGetInteger(y_dimension, 0));
+-
+-    papplCopyString(media->size_name, pwg_media->pwg, sizeof(media->size_name));
+-    media->size_width  = pwg_media->width;
+-    media->size_length = pwg_media->length;
++    pwg_media_t	*pwg_media = pwg_name ? pwgMediaForPWG(pwg_name) : NULL;
++
++    if (pwg_media)
++    {
++      papplCopyString(media->size_name, pwg_name, sizeof(media->size_name));
++      media->size_width  = pwg_media->width;
++      media->size_length = pwg_media->length;
++    }
+   }
+ 
+   if (bottom_margin)
+--- a/pappl/job-process.c
++++ b/pappl/job-process.c
+@@ -410,7 +410,9 @@
+ 
+   // Generate the raster header...
+ #if CUPS_VERSION_MAJOR < 3 && CUPS_VERSION_MINOR < 5
+-  cupsRasterInitPWGHeader(&options->header, pwgMediaForPWG(options->media.size_name), raster_type, options->printer_resolution[0], options->printer_resolution[1], _papplSidesString(options->sides), sheet_back[printer->driver_data.duplex]);
++  pwg_media_t pwg_media = { .pwg = options->media.size_name, .width = options->media.size_width, .length = options->media.size_length };
++
++  cupsRasterInitPWGHeader(&options->header, &pwg_media, raster_type, options->printer_resolution[0], options->printer_resolution[1], _papplSidesString(options->sides), sheet_back[printer->driver_data.duplex]);
+   for (i = 0; i < (int)(sizeof(media_positions) / sizeof(media_positions[0])); i ++)
+   {
+     if (!strcmp(media_positions[i], options->media.source))
