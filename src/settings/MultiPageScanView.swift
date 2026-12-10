@@ -38,17 +38,23 @@ struct MultiPageScanView: View {
                 Spacer()
                 Button("导出 PDF…", action: chooseDestination)
                     .disabled(model.busy || model.pages.isEmpty)
-                Button(model.pages.isEmpty ? "扫描一页" : "扫描下一页") {
-                    Task { await model.scan() }
+                if model.isScanning {
+                    Button("取消扫描", action: model.cancelScan)
+                        .disabled(model.isCanceling)
+                } else {
+                    Button(model.pages.isEmpty ? "扫描一页" : "扫描下一页") {
+                        Task { await model.scan() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.busy)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.busy)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .background(.bar)
         }
         .frame(minWidth: 680, minHeight: 450)
+        .onDisappear { model.cancelScan() }
         .onChange(of: model.selection) {
             model.cropping = false
             model.cropDraft = nil

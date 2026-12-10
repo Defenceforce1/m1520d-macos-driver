@@ -94,7 +94,7 @@ static bool find_media(const cups_page_header2_t *header, int width, int length,
 
 static m1520d_paper_type_t paper_type(const char *value)
 {
-    if (!value || !*value || !strcasecmp(value, "Stationery"))
+    if (!value || !*value || !strcasecmp(value, "Stationery") || !strcasecmp(value, "auto"))
         return M1520D_PAPER_PLAIN;
     if (!strcasecmp(value, "StationeryRecycled") || !strcasecmp(value, "stationery-recycled"))
         return M1520D_PAPER_RECYCLED;
@@ -103,6 +103,47 @@ static m1520d_paper_type_t paper_type(const char *value)
     if (!strcasecmp(value, "Labels"))
         return M1520D_PAPER_LABELS;
     return 0;
+}
+
+static bool duplex_size(const char *name)
+{
+    return name && (!strcasecmp(name, "A4") || !strcasecmp(name, "Letter") ||
+        !strcasecmp(name, "iso_a4_210x297mm") || !strcasecmp(name, "na_letter_8.5x11in"));
+}
+
+static bool duplex_stock(const char *name)
+{
+    m1520d_paper_type_t type = paper_type(name);
+    return type == M1520D_PAPER_PLAIN || type == M1520D_PAPER_RECYCLED;
+}
+
+static bool duplex_options_supported(int count, cups_option_t *options)
+{
+    const char *sides = cupsGetOption("sides", count, options);
+    const char *duplex = cupsGetOption("Duplex", count, options);
+    if (!(sides && (!strcmp(sides, "two-sided-long-edge") || !strcmp(sides, "two-sided-short-edge"))) &&
+        !(duplex && (!strcasecmp(duplex, "DuplexNoTumble") || !strcasecmp(duplex, "DuplexTumble"))))
+        return true;
+
+    // The macOS rasterizer can resolve a PPD conflict by changing the raster
+    // to simplex. Check the original job request before trusting its header.
+    const char *size = cupsGetOption("PageSize", count, options);
+    const char *region = cupsGetOption("PageRegion", count, options);
+    const char *media = cupsGetOption("media", count, options);
+    if ((size && !duplex_size(size)) || (region && !duplex_size(region)))
+        return false;
+    if (media) {
+        char name[256];
+        size_t length = strcspn(media, ",");
+        if (length >= sizeof(name))
+            return false;
+        memcpy(name, media, length);
+        name[length] = '\0';
+        if (!duplex_size(name))
+            return false;
+    }
+    return duplex_stock(cupsGetOption("MediaType", count, options)) &&
+        duplex_stock(cupsGetOption("media-type", count, options));
 }
 
 static void ordered_dither(unsigned char matrix[16][16])
@@ -175,13 +216,11 @@ static bool encode_page(cups_raster_t *input, const cups_page_header2_t *source,
 }
 
 static bool filter(cups_raster_t *input, FILE *buffer, const char *title, unsigned requested_copies,
-    const char *options)
+    int count, cups_option_t *parsed)
 {
     unsigned char matrix[16][16];
     ordered_dither(matrix);
 
-    cups_option_t *parsed = NULL;
-    int count = cupsParseOptions(options, 0, &parsed);
     const char *quality = cupsGetOption("cupsPrintQuality", count, parsed);
     const char *ipp_quality = cupsGetOption("print-quality", count, parsed);
     const char *stock = cupsGetOption("MediaType", count, parsed);
@@ -232,8 +271,7 @@ static bool filter(cups_raster_t *input, FILE *buffer, const char *title, unsign
         ok = state.paper_type && duplex == state.duplex && rotate_back == state.rotate_back &&
             find_media(&header, width, length, &state.media);
         if (ok && duplex)
-            ok = state.paper_type <= M1520D_PAPER_RECYCLED && state.media.name &&
-                (!strcmp(state.media.name, "iso_a4_210x297mm") || !strcmp(state.media.name, "na_letter_8.5x11in"));
+            ok = state.paper_type <= M1520D_PAPER_RECYCLED && duplex_size(state.media.name);
         if (ok)
             ok = encode_page(input, &header, &state, width, length, matrix);
         if (ok && (!state.skip_blank || !m1520d_raster_is_blank(&state))) {
@@ -250,7 +288,6 @@ static bool filter(cups_raster_t *input, FILE *buffer, const char *title, unsign
         m1520d_raster_clear_page(&state);
         ++pages;
     }
-    cupsFreeOptions(count, parsed);
     return ok && pages > 0 && (!state.started || lhpl_end_job(write_file, buffer));
 }
 
@@ -264,13 +301,22 @@ int main(int argc, char **argv)
     if (content_type && !strcmp(content_type, "application/vnd.cups-command"))
         return command_job(argc == 7 ? argv[6] : NULL);
 
+    cups_option_t *parsed = NULL;
+    int count = cupsParseOptions(argv[5], 0, &parsed);
+    if (!duplex_options_supported(count, parsed)) {
+        fputs("ERROR: M1520D duplex requires A4 or Letter with plain or recycled paper.\n", stderr);
+        cupsFreeOptions(count, parsed);
+        return 1;
+    }
+
     int fd = argc == 7 ? open(argv[6], O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
     cups_raster_t *input = fd < 0 ? NULL : cupsRasterOpen(fd, CUPS_RASTER_READ);
     FILE *buffer = input ? tmpfile() : NULL;
     char *end;
     unsigned long copies = strtoul(argv[4], &end, 10);
     bool ok = buffer && end != argv[4] && *end == '\0' && copies > 0 && copies <= 99 &&
-        filter(input, buffer, argv[3], (unsigned)copies, argv[5]) && fseek(buffer, 0, SEEK_SET) == 0;
+        filter(input, buffer, argv[3], (unsigned)copies, count, parsed) && fseek(buffer, 0, SEEK_SET) == 0;
+    cupsFreeOptions(count, parsed);
     if (ok) {
         report_supplies(0.25);
         unsigned char bytes[32768];

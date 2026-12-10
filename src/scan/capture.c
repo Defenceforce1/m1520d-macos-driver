@@ -1,6 +1,7 @@
 // Native transport for the M1520D platen. Protocol observations are documented in docs/scanning.md.
 #include <libusb.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -8,6 +9,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <os/log.h>
+#endif
 
 #define INPUT_ENDPOINT 0x82
 #define OUTPUT_ENDPOINT 0x02
@@ -15,6 +19,7 @@
 #define MAX_TRANSFER 65536U
 #define PREVIEW_WIDTH 1240U
 #define LOCK_ATTEMPTS 10U
+#define OPEN_ATTEMPTS 12U
 
 struct ScanFormat {
     const char *name;
@@ -46,12 +51,26 @@ static unsigned source_extent(unsigned length, const struct ScanFormat *format)
 
 enum ScannerStatus {
     SCANNER_READY = 0,
-    SCANNER_NOT_LOCKED = 2,
+    SCANNER_BUSY = 2,
     SCANNER_WARMING_UP = 3,
     SCANNER_STOPPED = 9,
 };
 
 static volatile sig_atomic_t canceled;
+static bool disconnected;
+
+static void scan_error(const char *format, ...)
+{
+    char message[256];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(message, sizeof(message), format, arguments);
+    va_end(arguments);
+    fprintf(stderr, "%s\n", message);
+#ifdef __APPLE__
+    os_log_error(OS_LOG_DEFAULT, "%{public}s", message);
+#endif
+}
 
 static void cancel_capture(int signal_number)
 {
@@ -116,13 +135,32 @@ static bool transfer(libusb_device_handle *usb, unsigned char ep, unsigned char 
         int result = libusb_bulk_transfer(usb, ep, bytes + offset, length,
             &count, timeout);
         if (result != LIBUSB_SUCCESS || count <= 0 || count > length) {
-            fprintf(stderr, "Scanner USB transfer: %s (%zu/%zu bytes).\n",
+            if (result == LIBUSB_ERROR_NO_DEVICE) disconnected = true;
+            scan_error("Scanner USB transfer on endpoint 0x%02x: %s (%zu/%zu bytes).", ep,
                 libusb_error_name(result), offset, size);
             return false;
         }
         offset += (size_t)count;
     }
     return true;
+}
+
+static libusb_device_handle *open_scan_interface(libusb_context *context)
+{
+    const struct timespec delay = {.tv_nsec = 250000000};
+    for (unsigned attempt = 0; attempt < OPEN_ATTEMPTS && !canceled; ++attempt) {
+        libusb_device_handle *usb = libusb_open_device_with_vid_pid(context, 0x17ef, 0x56d0);
+        if (usb) {
+            int result = libusb_claim_interface(usb, SCAN_INTERFACE);
+            if (result == LIBUSB_SUCCESS) return usb;
+            libusb_close(usb);
+            if (result != LIBUSB_ERROR_NO_DEVICE && result != LIBUSB_ERROR_BUSY &&
+                result != LIBUSB_ERROR_NOT_FOUND)
+                break;
+        }
+        if (attempt + 1 < OPEN_ATTEMPTS) nanosleep(&delay, NULL);
+    }
+    return NULL;
 }
 
 static int simple_command(libusb_device_handle *usb, unsigned char opcode)
@@ -138,26 +176,30 @@ static int simple_command(libusb_device_handle *usb, unsigned char opcode)
 static const char *status_message(int status)
 {
     switch (status) {
-    case SCANNER_NOT_LOCKED: return "scan session not locked";
+    case SCANNER_BUSY: return "scanner busy";
     case SCANNER_WARMING_UP: return "scanner warming up";
     case SCANNER_STOPPED: return "scan stopped by the device";
     default: return "scanner command failed";
     }
 }
 
-static bool scan_page(libusb_device_handle *usb, const struct ScanFormat *format, unsigned channels,
-    unsigned char *image, size_t capacity)
+static int configure_scan(libusb_device_handle *usb, const struct ScanFormat *format, unsigned channels)
 {
     unsigned char settings[168], header[8];
     scan_settings(settings, format, channels, time(NULL));
     if (!transfer(usb, OUTPUT_ENDPOINT, settings, sizeof(settings), 3000) ||
         !transfer(usb, INPUT_ENDPOINT, header, sizeof(header), 6000))
-        return false;
-    if (header[0] != 's' || header[1] != SCANNER_READY) {
-        fprintf(stderr, "Scanner rejected scan settings (0x%02x 0x%02x 0x%02x).\n",
+        return -1;
+    if (header[0] != 's' || header[1] != SCANNER_READY)
+        scan_error("Scanner rejected scan settings (0x%02x 0x%02x 0x%02x).",
             header[0], header[1], header[2]);
-        return false;
-    }
+    return header[0] == 's' ? header[1] : -1;
+}
+
+static bool read_page(libusb_device_handle *usb, const struct ScanFormat *format, unsigned channels,
+    unsigned char *image, size_t capacity)
+{
+    unsigned char header[8];
     size_t received = 0;
     size_t stride = (size_t)format->capture_width * channels;
     time_t deadline = time(NULL) + 90;
@@ -169,19 +211,51 @@ static bool scan_page(libusb_device_handle *usb, const struct ScanFormat *format
             if (header[1] == SCANNER_READY && received >= stride * source_extent(format->output_height, format) &&
                 received % stride == 0)
                 return true;
-            fprintf(stderr, "Incomplete scan: %s (status 0x%02x, %zu bytes).\n",
+            scan_error("Incomplete scan: %s (status 0x%02x, %zu bytes).",
                 status_message(header[1]), header[1], received);
             return false;
         }
         uint32_t length = get_le32(header + 4);
         if (header[0] != 'd' || length == 0 || length > capacity - received) {
-            fputs("Unexpected scanner data frame.\n", stderr);
+            scan_error("Unexpected scanner data frame.");
             return false;
         }
         if (!transfer(usb, INPUT_ENDPOINT, image + received, length, 5000))
             return false;
         received += length;
     }
+    scan_error("Timed out receiving flatbed scan data.");
+    return false;
+}
+
+static bool capture_page(libusb_device_handle *usb, const struct ScanFormat *format, unsigned channels,
+    unsigned char *image, size_t capacity)
+{
+    bool reopened = false;
+    for (unsigned attempt = 0; attempt < LOCK_ATTEMPTS && !canceled; ++attempt) {
+        int state = simple_command(usb, 0x6c);
+        if (state == SCANNER_READY) {
+            int configured = canceled ? -1 : configure_scan(usb, format, channels);
+            bool ok = configured == SCANNER_READY && read_page(usb, format, channels, image, capacity);
+            if (configured == SCANNER_READY && !ok && canceled && !disconnected)
+                (void)simple_command(usb, 0x61);
+            if (disconnected) return false;
+            int released = simple_command(usb, 0x75);
+            if (released != SCANNER_READY && released != SCANNER_BUSY)
+                scan_error("Could not release flatbed scan session (status %d).", released);
+            // After a reconnect the settings command can reject the lock before any image data.
+            // Start one fresh session only for this explicit rejection.
+            if (configured != SCANNER_BUSY || reopened ||
+                (released != SCANNER_READY && released != SCANNER_BUSY))
+                return ok && released == SCANNER_READY;
+            reopened = true;
+        } else if (state != SCANNER_BUSY && state != SCANNER_WARMING_UP) {
+            scan_error("Could not open flatbed scan session: %s (status %d).", status_message(state), state);
+            return false;
+        }
+        if (attempt + 1 < LOCK_ATTEMPTS && !canceled) sleep(1);
+    }
+    if (!canceled) scan_error("The scanner remained busy while opening a scan session.");
     return false;
 }
 
@@ -228,7 +302,7 @@ static void resize_row(unsigned char *target, const unsigned char *source, size_
 static bool write_image(const unsigned char *source, const struct ScanFormat *format, unsigned channels)
 {
     if (!has_scan_samples(source, format, channels)) {
-        fputs("The scanner returned only zero-valued pixels.\n", stderr);
+        scan_error("The scanner returned only zero-valued pixels.");
         return false;
     }
     if (printf("P%c\n%u %u\n255\n", channels == 1 ? '5' : '6',
@@ -268,31 +342,15 @@ int main(int argc, char **argv)
     libusb_context *context = NULL;
     if (libusb_init_context(&context, NULL, 0) != LIBUSB_SUCCESS)
         return EXIT_FAILURE;
-    libusb_device_handle *usb = libusb_open_device_with_vid_pid(context, 0x17ef, 0x56d0);
     const size_t capacity = (size_t)format->capture_width * format->capture_lines * channels;
     unsigned char *source = malloc(capacity);
+    libusb_device_handle *usb = source ? open_scan_interface(context) : NULL;
     bool ok = false;
-    if (usb != NULL && source != NULL && libusb_claim_interface(usb, SCAN_INTERFACE) == LIBUSB_SUCCESS) {
-        int state = -1;
-        for (unsigned attempt = 0; attempt < LOCK_ATTEMPTS && !canceled; ++attempt) {
-            state = simple_command(usb, 0x6c);
-            if (state != SCANNER_NOT_LOCKED && state != SCANNER_WARMING_UP)
-                break;
-            if (attempt + 1 < LOCK_ATTEMPTS) sleep(1);
-        }
-        if (state == SCANNER_READY) {
-            if (!canceled) {
-                ok = scan_page(usb, format, channels, source, capacity);
-                if (!ok && canceled) (void)simple_command(usb, 0x61);
-            }
-            ok = simple_command(usb, 0x75) == SCANNER_READY && ok;
-        } else {
-            fprintf(stderr, "Could not open flatbed scan session: %s (status %d).\n",
-                status_message(state), state);
-        }
+    if (usb != NULL) {
+        ok = capture_page(usb, format, channels, source, capacity);
         libusb_release_interface(usb, SCAN_INTERFACE);
-    } else {
-        fputs("The M1520D USB scan interface is unavailable.\n", stderr);
+    } else if (!canceled) {
+        scan_error("The M1520D USB scan interface is unavailable.");
     }
     if (usb != NULL) libusb_close(usb);
     libusb_exit(context);

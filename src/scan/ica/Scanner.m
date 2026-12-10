@@ -7,7 +7,8 @@
 #import <os/log.h>
 
 extern CFDataRef M1520DICACopyImage(int32_t dpi, int32_t pixelType, int32_t threshold,
-                                   int32_t x, int32_t y, int32_t width, int32_t height);
+                                   int32_t x, int32_t y, int32_t width, int32_t height,
+                                   int32_t (*check)(void *), void *context);
 
 static NSString *const scannerName = @"Lenovo M1520D";
 static const int nativeDPI = 600;
@@ -18,10 +19,22 @@ static const int platenHeight = 3506;
 @property(nonatomic, copy) NSDictionary *settings;
 @property(nonatomic) BOOL sessionOpen;
 @property(nonatomic) BOOL busy;
+@property(nonatomic) BOOL disconnected;
 @end
 
 @implementation M1520DScanner
 @end
+
+struct CaptureProgress {
+    __unsafe_unretained M1520DScanner *scanner;
+    ICAObject device;
+    UInt32 width;
+    UInt32 height;
+    UInt32 stride;
+    ICAError error;
+};
+
+static int32_t checkCapture(void *context);
 
 static M1520DScanner *scannerForInfo(const ScannerObjectInfo *info)
 {
@@ -51,6 +64,12 @@ static ICAError openUSBWithPath(UInt32 location, io_string_t path, ScannerObject
 static ICAError closeUSB(ScannerObjectInfo *info)
 {
     if (info && info->privateData) {
+        M1520DScanner *scanner = scannerForInfo(info);
+        @synchronized (scanner) {
+            scanner.disconnected = YES;
+            scanner.sessionOpen = NO;
+            scanner.settings = nil;
+        }
         CFRelease(info->privateData);
         info->privateData = NULL;
     }
@@ -74,7 +93,7 @@ static ICAError openSession(const ScannerObjectInfo *info, ICD_ScannerOpenSessio
     (void)request;
     M1520DScanner *scanner = scannerForInfo(info);
     @synchronized (scanner) {
-        if (!scanner || scanner.sessionOpen)
+        if (!scanner || scanner.sessionOpen || scanner.busy || scanner.disconnected)
             return kICAInvalidSessionErr;
         scanner.sessionOpen = YES;
     }
@@ -155,7 +174,7 @@ static int parameter(NSDictionary *values, NSString *key, int fallback)
     return isfinite(number) && number >= 0 && number <= 100000 ? (int)lround(number) : fallback;
 }
 
-static CGImageRef captureImage(NSDictionary *settings, BOOL overview, int *outputDPI)
+static CGImageRef captureImage(NSDictionary *settings, BOOL overview, struct CaptureProgress *progress, int *outputDPI)
 {
     NSDictionary *values = scanValues(settings);
     int dpi = overview ? 75 : parameter(values, @"ICAP_XRESOLUTION", 300);
@@ -170,7 +189,10 @@ static CGImageRef captureImage(NSDictionary *settings, BOOL overview, int *outpu
     if (x >= platenWidth || y >= platenHeight || width < 1 || height < 1 ||
         width > platenWidth + 4 || height > platenHeight + 4)
         return NULL;
-    CFDataRef data = M1520DICACopyImage(dpi, pixelType, threshold, x, y, width, height);
+    progress->width = (UInt32)(width * dpi / 300);
+    progress->height = (UInt32)(height * dpi / 300);
+    progress->stride = progress->width * (pixelType == 2 ? 4u : 1u);
+    CFDataRef data = M1520DICACopyImage(dpi, pixelType, threshold, x, y, width, height, checkCapture, progress);
     if (!data)
         return NULL;
     CGImageSourceRef source = CGImageSourceCreateWithData(data, NULL);
@@ -191,11 +213,44 @@ static CFMutableDictionaryRef notification(ICAObject object, CFStringRef kind)
     return dictionary;
 }
 
-static ICAError send(ICAObject object, CFStringRef kind, NSString *path)
+static int32_t checkCapture(void *context)
+{
+    struct CaptureProgress *progress = context;
+    M1520DScanner *scanner = progress->scanner;
+    @synchronized (scanner) {
+        if (scanner.disconnected)
+            progress->error = kICADeviceNotFoundErr;
+        else if (!scanner.sessionOpen)
+            progress->error = userCanceledErr;
+    }
+    if (progress->error != noErr)
+        return progress->error;
+
+    // Image Capture supplies its cancellation reply on a scan progress notification.
+    // No image rows have been delivered while the USB capture is still running.
+    CFMutableDictionaryRef dictionary = notification(progress->device, kICANotificationTypeScanProgressStatus);
+    if (ICDAddImageInfoToNotificationDictionary(dictionary, progress->width, progress->height,
+        progress->stride, 0, 0, 0, NULL) == noErr) {
+        ICASendNotificationPB event = {.notificationDictionary = dictionary};
+        if (ICDSendNotificationAndWaitForReply(&event) == noErr && event.replyCode == (UInt32)userCanceledErr)
+            progress->error = userCanceledErr;
+    }
+    CFRelease(dictionary);
+    return progress->error;
+}
+
+static ICAError send(ICAObject object, CFStringRef kind, NSString *path, ICAError status)
 {
     CFMutableDictionaryRef dictionary = notification(object, kind);
     if (path)
         CFDictionarySetValue(dictionary, kICANotificationScannerDocumentNameKey, (__bridge CFStringRef)path);
+    if (status != noErr)
+        CFDictionarySetValue(dictionary, kICAErrorKey, (__bridge CFNumberRef)@(status));
+    if (kind == kICANotificationTypeDeviceStatusError) {
+        CFStringRef message = status == kICADeviceNotFoundErr ?
+            CFSTR("kICAErrStrScannerComErr") : CFSTR("kICAErrStrScanErr");
+        CFDictionarySetValue(dictionary, kICANotificationSubTypeKey, message);
+    }
     ICASendNotificationPB event = {.notificationDictionary = dictionary};
     ICAError result = ICDSendNotification(&event);
     CFRelease(dictionary);
@@ -219,6 +274,8 @@ static ICAError sendOverview(ICAObject object, CGImageRef image)
     if (result == noErr) {
         ICASendNotificationPB event = {.notificationDictionary = dictionary};
         result = ICDSendNotificationAndWaitForReply(&event);
+        if (result == noErr && event.replyCode == (UInt32)userCanceledErr)
+            result = userCanceledErr;
     }
     CFRelease(dictionary);
     CGContextRelease(context);
@@ -320,6 +377,7 @@ static ICAError startScan(const ScannerObjectInfo *info, ICD_ScannerStartPB *req
 {
     (void)request;
     M1520DScanner *scanner = scannerForInfo(info);
+    ICAObject device = info ? info->icaObject : 0;
     NSDictionary *settings;
     @synchronized (scanner) {
         if (!scanner || !scanner.sessionOpen || scanner.busy || !scanner.settings)
@@ -332,26 +390,31 @@ static ICAError startScan(const ScannerObjectInfo *info, ICD_ScannerStartPB *req
     BOOL overview = parameter(values, @"progressNotificationWithData", 0) != 0;
     BOOL banded = parameter(values, @"progressNotificationWithScanData", 0) != 0;
     int dpi = 0;
-    CGImageRef image = captureImage(settings, overview, &dpi);
-    ICAError result = kICADeviceInternalErr;
+    struct CaptureProgress progress = {.scanner = scanner, .device = device};
+    CGImageRef image = captureImage(settings, overview, &progress, &dpi);
+    ICAError result = progress.error != noErr ? progress.error : kICADeviceInternalErr;
     if (image) {
         if (overview) {
-            result = sendOverview(info->icaObject, image);
+            result = sendOverview(device, image);
             if (result == noErr)
-                result = send(info->icaObject, kICANotificationTypeScannerPageDone, nil);
+                result = send(device, kICANotificationTypeScannerPageDone, nil, noErr);
         } else if (banded) {
-            result = sendImageBands(info->icaObject, image);
+            result = sendImageBands(device, image);
             if (result == noErr)
-                result = send(info->icaObject, kICANotificationTypeScannerPageDone, nil);
+                result = send(device, kICANotificationTypeScannerPageDone, nil, noErr);
         } else {
             NSString *path = saveImage(image, dpi, values);
             if (path)
-                result = send(info->icaObject, kICANotificationTypeScannerPageDone, path);
+                result = send(device, kICANotificationTypeScannerPageDone, path, noErr);
         }
         CGImageRelease(image);
     }
-    send(info->icaObject, kICANotificationTypeScannerScanDone, nil);
     @synchronized (scanner) { scanner.busy = NO; }
+    if (result != noErr && result != userCanceledErr) {
+        os_log_error(OS_LOG_DEFAULT, "M1520D ICA scan failed with status %d", (int)result);
+        send(device, kICANotificationTypeDeviceStatusError, nil, result);
+    }
+    send(device, kICANotificationTypeScannerScanDone, nil, result);
     return result;
 }
 

@@ -11,7 +11,8 @@ struct ScanPage: Identifiable {
     var crop: CGRect?
 
     init(region: ScanRegion, binary: URL, directory: URL) throws {
-        let data = try capture(region: region, binary: binary)
+        try Task.checkCancellation()
+        let data = try capture(region: region, binary: binary, shouldCancel: { Task.isCancelled })
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -20,6 +21,7 @@ struct ScanPage: Identifiable {
         let id = UUID()
         let suffix = region.format == .jpeg ? "jpg" : "png"
         let url = directory.appendingPathComponent(id.uuidString).appendingPathExtension(suffix)
+        try Task.checkCancellation()
         try data.write(to: url, options: .atomic)
         self.id = id
         imageURL = url
@@ -122,11 +124,14 @@ final class MultiPageScanModel: ObservableObject {
     @Published var cropDraft: CGRect?
     @Published private(set) var pages: [ScanPage] = []
     @Published private(set) var busy = false
+    @Published private(set) var isScanning = false
+    @Published private(set) var isCanceling = false
     @Published private(set) var feedback = ""
     @Published private(set) var hasError = false
 
     private let binary: URL
     private var workspace: TemporaryWorkspace?
+    private var currentScan: Task<ScanPage, Error>?
 
     init(binary: URL) {
         self.binary = binary
@@ -141,18 +146,32 @@ final class MultiPageScanModel: ObservableObject {
         busy = true
         hasError = false
         feedback = "正在扫描第 \(pages.count + 1) 页…"
-        defer { busy = false }
+        defer {
+            currentScan = nil
+            isScanning = false
+            isCanceling = false
+            busy = false
+        }
         do {
             let workspace = try self.workspace ?? TemporaryWorkspace()
             self.workspace = workspace
             let binary = binary
             let directory = workspace.directory
-            let page = try await Task.detached(priority: .userInitiated) {
+            let worker = Task.detached(priority: .userInitiated) {
                 try ScanPage(region: region, binary: binary, directory: directory)
-            }.value
+            }
+            currentScan = worker
+            isScanning = true
+            let page = try await worker.value
+            if worker.isCancelled {
+                try FileManager.default.removeItem(at: page.imageURL)
+                throw CancellationError()
+            }
             pages.append(page)
             selection = page.id
             feedback = ""
+        } catch is CancellationError {
+            feedback = "已取消扫描。"
         } catch {
             if (error as NSError).domain == "M1520D USB capture" {
                 fail("扫描失败。请检查 USB 连接、设备面板，以及是否有其他扫描任务正在使用设备。")
@@ -160,6 +179,13 @@ final class MultiPageScanModel: ObservableObject {
                 fail("扫描失败。\(error.localizedDescription)")
             }
         }
+    }
+
+    func cancelScan() {
+        guard let currentScan, !isCanceling else { return }
+        isCanceling = true
+        feedback = "正在取消扫描…"
+        currentScan.cancel()
     }
 
     func finishCrop() {

@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 
@@ -112,7 +113,36 @@ private func squarePixelImage(pixels: Data, region: ScanRegion, headerBytes: Int
                    decode: nil, shouldInterpolate: false, intent: .defaultIntent)
 }
 
-func capture(region: ScanRegion, binary: URL) throws -> Data {
+private func readScanOutput(_ input: FileHandle, from process: Process,
+                            shouldCancel: () -> Bool) throws -> Data {
+    var pixels = Data()
+    var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+    var fd = pollfd(fd: input.fileDescriptor, events: Int16(POLLIN), revents: 0)
+    var nextCheck = DispatchTime.now() + .milliseconds(300)
+    var canceled = false
+    while true {
+        if !canceled && DispatchTime.now() >= nextCheck {
+            nextCheck = .now() + .milliseconds(300)
+            if shouldCancel() {
+                canceled = true
+                if process.isRunning { process.terminate() }
+            }
+        }
+        let ready = poll(&fd, 1, 200)
+        if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+        guard ready > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let count = buffer.withUnsafeMutableBytes { read(fd.fd, $0.baseAddress, $0.count) }
+        if count == 0 { break }
+        if count < 0 && errno == EINTR { continue }
+        guard count > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        if !canceled { pixels.append(contentsOf: buffer.prefix(count)) }
+    }
+    if canceled || shouldCancel() { throw CancellationError() }
+    return pixels
+}
+
+func capture(region: ScanRegion, binary: URL, shouldCancel: (() -> Bool)? = nil) throws -> Data {
+    if shouldCancel?() == true { throw CancellationError() }
     let process = Process()
     let output = Pipe()
     process.executableURL = binary
@@ -120,7 +150,20 @@ func capture(region: ScanRegion, binary: URL) throws -> Data {
     process.standardOutput = output
     process.standardError = FileHandle.standardError
     try process.run()
-    let pixels = output.fileHandleForReading.readDataToEndOfFile()
+    let input = output.fileHandleForReading
+    let pixels: Data
+    do {
+        if let shouldCancel {
+            pixels = try readScanOutput(input, from: process, shouldCancel: shouldCancel)
+        } else {
+            pixels = input.readDataToEndOfFile()
+        }
+    } catch {
+        if !(error is CancellationError) && process.isRunning { process.terminate() }
+        try? input.close()
+        process.waitUntilExit()
+        throw error
+    }
     process.waitUntilExit()
     let header = Data("\(region.mode.netpbmMagic)\n\(region.imageWidth) \(region.imageHeight)\n255\n".utf8)
     let rowBytes = region.imageWidth * region.mode.channels
