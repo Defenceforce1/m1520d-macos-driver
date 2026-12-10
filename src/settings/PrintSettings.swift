@@ -86,19 +86,23 @@ struct SettingsStore: Sendable {
     }
 
     private func run(_ arguments: [String]) async throws -> String {
-        try await Task.detached { [script] in
-            let process = Process()
-            let output = Pipe()
-            process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            process.arguments = [script.path] + arguments
-            process.standardOutput = output
-            process.standardError = output
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard process.terminationStatus == 0 else { throw SettingsError.commandFailed(text) }
-            return text
-        }.value
+        try await runSettingsCommand(URL(fileURLWithPath: "/bin/sh"), arguments: [script.path] + arguments)
     }
+}
+
+func runSettingsCommand(_ executable: URL, arguments: [String] = []) async throws -> String {
+    try await Task.detached {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = executable
+        process.arguments = arguments
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard process.terminationStatus == 0 else { throw SettingsError.commandFailed(text) }
+        return text
+    }.value
 }

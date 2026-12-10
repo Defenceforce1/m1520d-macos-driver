@@ -15,7 +15,7 @@ struct SettingsApp: App {
                                        description: Text("请从驱动安装包重新解压此应用。"))
             }
         }
-        .defaultSize(width: 570, height: 750)
+        .defaultSize(width: 570, height: 790)
 
         Window("M1520D 多页扫描", id: "multipage-scan") {
             MultiPageScanView(model: scanModel)
@@ -120,20 +120,26 @@ final class PrintSettingsModel: ObservableObject {
 struct PrintSettingsView: View {
     @StateObject private var model: PrintSettingsModel
     @Environment(\.openWindow) private var openWindow
+    let deviceInfoBinary: URL
 
-    init(store: SettingsStore) {
+    init(store: SettingsStore, deviceInfoBinary: URL = Bundle.main.bundleURL
+        .appendingPathComponent("Contents/Helpers/m1520d-device-info")) {
         _model = StateObject(wrappedValue: PrintSettingsModel(store: store))
+        self.deviceInfoBinary = deviceInfoBinary
     }
 
     var body: some View {
         VStack(spacing: 0) {
             Form {
-                imageQuality
-                colorBalance
-                pageHandling
+                DeviceInfoSection(binary: deviceInfoBinary)
+                Group {
+                    imageQuality
+                    colorBalance
+                    pageHandling
+                }
+                .disabled(model.busy || !model.loaded)
             }
             .formStyle(.grouped)
-            .disabled(model.busy || !model.loaded)
 
             Divider()
             HStack(alignment: .center, spacing: 12) {

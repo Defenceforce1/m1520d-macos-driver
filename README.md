@@ -19,7 +19,8 @@
 | 整体亮度、低／中／高灰阶浓度 | 已在 macOS 打印队列验证变亮、变暗、分段浓度和恢复默认 |
 | 原生打印设置窗口 | 支持省粉、亮度和灰阶预览、分段浓度、旋转与跳过空白页。沿用已有设置 |
 | USB 打印状态 | 读取在线、缺纸、卡纸、开盖和一般设备故障。已读取实机就绪与扫描器归位故障码，其他故障提示通过模拟验证 |
-| 耗材 | 黑色碳粉百分比已实机验证。低碳粉、更换碳粉盒和硒鼓寿命提醒通过模拟验证 |
+| 耗材 | 黑色碳粉与硒鼓剩余寿命百分比已从实机读取。低碳粉、更换碳粉盒和硒鼓寿命提醒通过模拟验证 |
+| 设备累计打印页数 | 读取打印机内置计数器。在实机上核对了一张双面纸增加两页 |
 | AirPrint 局域网打印 | iPhone 实机发现并打印一页。Apple Raster 双面报文已用模拟 USB 验证 |
 | 「图像捕捉」平板扫描、A4、灰度或彩色、150／300／600 dpi | 灰度 150、300 dpi 和彩色 600 dpi 已实机验证。六种组合均通过模拟 USB 测试 |
 | 黑白文稿和 PNG | 黑白文稿、彩色 PNG 和原有 JPEG 路径通过模拟 USB 和 eSCL 测试。已通过 ImageCaptureCore 保存黑白 PNG 和单页 PDF |
@@ -32,7 +33,7 @@
 
 原厂 Mac 打印驱动列出的纸张、分辨率、黑白输出、旋转、省粉、亮度、分段浓度、逐份打印、双面和跳过空白页均有对应功能。省粉、亮度、分段浓度、旋转和跳过空白页可在独立的 Mac 设置窗口中调整。
 
-原厂扫描软件的逐页采集、预览、排序和合并 PDF 可在多页扫描窗口完成。硒鼓百分比和设备累计打印页数仍待核实。[联想扫描软件说明](https://iknow.lenovo.com.cn/detail/189859)
+原厂扫描软件的逐页采集、预览、排序和合并 PDF 可在多页扫描窗口完成。硒鼓百分比和累计打印页数可在设置窗口的「设备信息」中查看。[联想扫描软件说明](https://iknow.lenovo.com.cn/detail/189859)
 
 ## 扫描
 
@@ -72,13 +73,15 @@
 ./scripts/setup.sh uninstall
 ```
 
-`./scripts/setup.sh status` 会输出 IPP 队列的状态与黑色碳粉百分比。macOS 的耗材查看入口是「打印中心 → 打印机 → 打印机信息 → 耗材余量」。[Apple 打印中心使用指南](https://support.apple.com/zh-cn/guide/mac-help/mchl33bd189d/27/mac/27)
+`./scripts/setup.sh status` 会输出 IPP 队列的状态和可读取的碳粉、硒鼓百分比。macOS 的耗材查看入口是「打印中心 → 打印机 → 打印机信息 → 耗材余量」。[Apple 打印中心使用指南](https://support.apple.com/zh-cn/guide/mac-help/mchl33bd189d/27/mac/27)
 
 如果 macOS 拦截下载的预编译程序，可以从源码在本机编译。安装脚本在当前用户的 `Library/Application Support/Lenovo M1520D Native` 目录保存服务日志。
 
 ## 打印设置窗口
 
 解压安装包后，双击 **M1520D-Settings.app**。窗口按「图像质量」「色彩平衡」「布局与纸张处理」分组。灰阶预览使用与驱动相同的亮度和浓度曲线。在相应分组点按保存，后续作业会读取新值，无需重启服务。
+
+窗口顶部的「设备信息」直接从 USB 读取黑色碳粉、硒鼓剩余寿命和设备累计打印页数，无需安装打印队列。双面打印按面计数，设备可能在作业送达后稍晚更新计数。等机器出纸后可点「刷新设备信息」查询。暂时读不到的值显示为「—」。
 
 从原来的系统打印面板提交文稿，并在「介质和质量」和「布局」中选择纸张、打印质量和双面。终端命令 `tone`、`pages`、`toner` 与设置窗口使用同一份配置，各分组可独立保存。[Apple 打印面板说明](https://support.apple.com/zh-cn/guide/mac-help/-mh26678/mac)
 
@@ -177,7 +180,7 @@ make test test-status
 ipptool -t ipp://127.0.0.1:28631/ipp/print /usr/share/cups/ipptool/get-printer-attributes.test
 ```
 
-`tests/test_document.py` 可生成带页码标签的 A4 测试 PDF。`make test` 检查纸张尺寸、类型和两档分辨率的 LHPL 报文，以及亮度调节、各灰阶段和黑白端点。`make test-status` 检查 IEEE 1284 状态包解析、碳粉百分比和故障状态映射。
+`tests/test_document.py` 可生成带页码标签的 A4 测试 PDF。`make test` 检查纸张尺寸、类型和两档分辨率的 LHPL 报文，以及亮度调节、各灰阶段和黑白端点。`make test-status` 检查 IEEE 1284 状态报文中的故障、碳粉与硒鼓百分比、累计打印页数和缺失字段。运行 `./build/m1520d-device-info` 可直接读取 JSON，其中 `-1` 表示设备未提供该数值。
 
 ## 源码来源和许可证
 

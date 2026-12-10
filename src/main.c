@@ -364,9 +364,13 @@ static bool printer_status(pappl_printer_t *printer)
         PAPPL_PREASON_MARKER_SUPPLY_EMPTY;
     m1520d_printer_status_t status = m1520d_usb_status();
     papplPrinterSetReasons(printer, status.reasons, usb_reasons);
-    pappl_supply_t toner = {.color = PAPPL_SUPPLY_COLOR_BLACK, .description = "Black Toner",
-        .is_consumed = true, .level = status.toner_percent, .type = PAPPL_SUPPLY_TYPE_TONER_CARTRIDGE};
-    papplPrinterSetSupplies(printer, status.toner_percent >= 0 ? 1 : 0, &toner);
+    pappl_supply_t supplies[] = {
+        {.color = PAPPL_SUPPLY_COLOR_BLACK, .description = "Black Toner", .is_consumed = true,
+         .level = status.toner_percent, .type = PAPPL_SUPPLY_TYPE_TONER_CARTRIDGE},
+        {.color = PAPPL_SUPPLY_COLOR_NO_COLOR, .description = "Drum", .is_consumed = true,
+         .level = status.drum_percent, .type = PAPPL_SUPPLY_TYPE_OPC},
+    };
+    papplPrinterSetSupplies(printer, status.toner_percent >= 0 || status.drum_percent >= 0 ? 2 : 0, supplies);
     return !(status.reasons & PAPPL_PREASON_OFFLINE);
 }
 

@@ -6,7 +6,9 @@
 // Lenovo encodes a model-specific status block in the IEEE 1284 STS field.
 enum {
     TONER_OFFSET = 0,
+    DRUM_OFFSET = 4,
     STATE_OFFSET = 9,
+    TOTAL_PAGES_OFFSET = 80,
     FIRST_JAM = 0xba,
     LAST_JAM = 0xc0,
     COVER_OPEN = 0xc1,
@@ -66,6 +68,17 @@ void m1520d_decode_device_id(m1520d_printer_status_t *status, const unsigned cha
         unsigned state = payload[STATE_OFFSET];
         unsigned toner = payload[TONER_OFFSET];
         status->toner_percent = toner <= 100 && state != TONER_MISSING ? (int)toner : -1;
+        // The OEM status utility reads DrumStatusLifeRemain and TotalCounter here.
+        unsigned drum = payload[DRUM_OFFSET];
+        status->drum_percent = drum <= 100 ? (int)drum : -1;
+        status->total_pages = -1;
+        if (payload_size >= TOTAL_PAGES_OFFSET + 4) {
+            const unsigned char *counter = payload + TOTAL_PAGES_OFFSET;
+            uint32_t total = (uint32_t)counter[0] | (uint32_t)counter[1] << 8 |
+                (uint32_t)counter[2] << 16 | (uint32_t)counter[3] << 24;
+            if (total != UINT32_MAX)
+                status->total_pages = total;
+        }
         pappl_preason_t reason = device_reason(state);
         if (reason != PAPPL_PREASON_NONE) {
             status->reasons &= ~PAPPL_PREASON_OTHER;

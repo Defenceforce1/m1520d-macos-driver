@@ -129,7 +129,12 @@ status)
     fi
     printf '%s\n' "$attributes" | awk '
         $1 == "printer-state-reasons" { print "Printer status: " $4 }
-        $1 == "marker-levels" { print "Black toner: " $4 "%" }
+        $1 == "marker-levels" {
+            sub(/^[^=]*=[[:space:]]*/, "")
+            count = split($0, levels, /,[[:space:]]*/)
+            if (levels[1] ~ /^[0-9]+$/) print "Black toner: " levels[1] "%"
+            if (count >= 2 && levels[2] ~ /^[0-9]+$/) print "Drum: " levels[2] "%"
+        }
     '
     ;;
 tone)

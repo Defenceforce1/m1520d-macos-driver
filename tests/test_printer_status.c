@@ -15,19 +15,48 @@ static size_t device_id(unsigned char reply[M1520D_DEVICE_ID_SIZE], const char *
     return size;
 }
 
+static m1520d_printer_status_t decode_payload(const unsigned char *payload, size_t count,
+    pappl_preason_t usb_reasons)
+{
+    char encoded[160], fields[192];
+    assert(httpEncode64_2(encoded, sizeof(encoded), (const char *)payload, (int)count) != NULL);
+    snprintf(fields, sizeof(fields), "MDL:M1520D;STS:%s;", encoded);
+    unsigned char reply[M1520D_DEVICE_ID_SIZE];
+    size_t size = device_id(reply, fields);
+    m1520d_printer_status_t status = m1520d_unknown_status();
+    status.reasons = usb_reasons;
+    m1520d_decode_device_id(&status, reply, size);
+    return status;
+}
+
 static void check_status(unsigned char toner, unsigned char state,
     pappl_preason_t usb_reasons, int level, pappl_preason_t reasons)
 {
     const unsigned char payload[108] = {[0] = toner, [9] = state};
-    char encoded[160], fields[192];
-    assert(httpEncode64_2(encoded, sizeof(encoded), (const char *)payload, sizeof(payload)) != NULL);
-    snprintf(fields, sizeof(fields), "MDL:M1520D;STS:%s;", encoded);
-    unsigned char reply[M1520D_DEVICE_ID_SIZE];
-    size_t size = device_id(reply, fields);
-    m1520d_printer_status_t status = {.reasons = usb_reasons, .toner_percent = -1};
-    m1520d_decode_device_id(&status, reply, size);
+    m1520d_printer_status_t status = decode_payload(payload, sizeof(payload), usb_reasons);
     assert(status.toner_percent == level);
     assert(status.reasons == reasons);
+}
+
+static void check_consumables(void)
+{
+    unsigned char payload[108] = {[0] = 70, [4] = 100, [9] = 2,
+        [80] = 0x9d, [81] = 0x02, [82] = 0x03, [83] = 0x81};
+    m1520d_printer_status_t status = decode_payload(payload, sizeof(payload), PAPPL_PREASON_NONE);
+    assert(status.drum_percent == 100 && status.total_pages == 0x8103029d);
+
+    status = decode_payload(payload, 83, PAPPL_PREASON_NONE);
+    assert(status.drum_percent == 100 && status.total_pages == -1);
+
+    payload[4] = 255;
+    memset(payload + 80, 255, 4);
+    status = decode_payload(payload, sizeof(payload), PAPPL_PREASON_NONE);
+    assert(status.drum_percent == -1 && status.total_pages == -1);
+
+    payload[4] = 0;
+    memset(payload + 80, 0, 4);
+    status = decode_payload(payload, sizeof(payload), PAPPL_PREASON_NONE);
+    assert(status.drum_percent == 0 && status.total_pages == 0);
 }
 
 static void check_invalid(void)
@@ -41,7 +70,8 @@ static void check_invalid(void)
         "STS:RgAAAAAAAAAA=AA=;",
     };
     const pappl_preason_t reasons = PAPPL_PREASON_MEDIA_EMPTY | PAPPL_PREASON_OTHER;
-    m1520d_printer_status_t status = {.reasons = reasons, .toner_percent = -1};
+    m1520d_printer_status_t status = m1520d_unknown_status();
+    status.reasons = reasons;
     unsigned char reply[M1520D_DEVICE_ID_SIZE];
     for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i)
         m1520d_decode_device_id(&status, reply, device_id(reply, fields[i]));
@@ -52,6 +82,7 @@ static void check_invalid(void)
     reply[5] = '\0';
     m1520d_decode_device_id(&status, reply, size);
     assert(status.toner_percent == -1 && status.reasons == reasons);
+    assert(status.drum_percent == -1 && status.total_pages == -1);
 }
 
 int main(void)
@@ -72,6 +103,7 @@ int main(void)
         check_status(70, state, PAPPL_PREASON_OTHER | PAPPL_PREASON_MEDIA_EMPTY, 70,
             PAPPL_PREASON_MEDIA_JAM | PAPPL_PREASON_MEDIA_EMPTY);
     check_invalid();
-    puts("IEEE 1284 status parsing, toner levels, and printer faults: OK");
+    check_consumables();
+    puts("IEEE 1284 fault states, toner and drum levels, and lifetime page count: OK");
     return 0;
 }
