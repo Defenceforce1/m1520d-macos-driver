@@ -9,6 +9,7 @@ URI="ipp://127.0.0.1:$PORT/ipp/print"
 DATA="$HOME/Library/Application Support/Lenovo M1520D Native"
 SPOOL="$DATA/spool"
 TONE="$SPOOL/tone.conf"
+PAGES="$SPOOL/pages.conf"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 SERVICE="gui/$UID_NUMBER/$LABEL"
 
@@ -22,6 +23,17 @@ owns_queue() {
         *"$URI") return 0 ;;
         *) return 1 ;;
     esac
+}
+
+save_print_settings() {
+    target=$1
+    shift
+    umask 077
+    mkdir -p "$SPOOL"
+    tmp_settings=$(mktemp "$target.XXXXXX")
+    trap 'rm -f "$tmp_settings"' EXIT HUP INT TERM
+    printf '%s\n' "$*" > "$tmp_settings"
+    mv -f "$tmp_settings" "$target"
 }
 
 case "${1:-install}" in
@@ -138,13 +150,28 @@ tone)
             *) echo 'Each density must be an integer between -3 and 3.' >&2; exit 2 ;;
         esac
     done
-    umask 077
-    mkdir -p "$SPOOL"
-    tmp_tone=$(mktemp "$TONE.XXXXXX")
-    trap 'rm -f "$tmp_tone"' EXIT HUP INT TERM
-    printf '%s %s %s %s\n' "$2" "$3" "$4" "$5" > "$tmp_tone"
-    mv -f "$tmp_tone" "$TONE"
+    save_print_settings "$TONE" "$2" "$3" "$4" "$5"
     echo 'Tone settings saved for new print jobs.'
     ;;
-*) echo "Usage: $0 [install [--airprint]|status|tone|uninstall]" >&2; exit 2 ;;
+pages)
+    if [ "$#" -eq 1 ]; then
+        if [ -f "$PAGES" ]; then cat "$PAGES"; else printf '0 off\n'; fi
+        exit 0
+    fi
+    if [ "$#" -ne 3 ]; then
+        echo "Usage: $0 pages [rotation skip-blank]" >&2
+        exit 2
+    fi
+    case "$2" in
+        0|180) ;;
+        *) echo 'Rotation must be 0 or 180 degrees.' >&2; exit 2 ;;
+    esac
+    case "$3" in
+        off|on) ;;
+        *) echo 'Skip blank pages must be off or on.' >&2; exit 2 ;;
+    esac
+    save_print_settings "$PAGES" "$2" "$3"
+    echo 'Page settings saved for new print jobs.'
+    ;;
+*) echo "Usage: $0 [install [--airprint]|status|tone|pages|uninstall]" >&2; exit 2 ;;
 esac

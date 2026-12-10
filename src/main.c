@@ -5,6 +5,7 @@
 #include <cups/cups.h>
 #include <cups/pwg.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,8 @@
 #define MODEL "Lenovo M1520D"
 #define DRIVER "lenovo-m1520d"
 #define AIRPRINT_NAME MODEL " (AirPrint)"
+#define ROTATE_OPTION "m1520d-rotate-180"
+#define SKIP_BLANK_OPTION "m1520d-skip-blank-pages"
 
 static const char *spool_directory;
 
@@ -32,6 +35,9 @@ struct raster_job {
     unsigned printable_width;
     bool duplex;
     bool rotate_back;
+    bool rotate_pages;
+    bool skip_blank;
+    bool started;
     bool toner_save;
     bool failed;
 };
@@ -56,6 +62,34 @@ static const struct m1520d_media *find_media(const pappl_media_col_t *requested)
     return NULL;
 }
 
+static void read_page_settings(pappl_job_t *job, struct raster_job *state)
+{
+    char filename[PATH_MAX];
+    int length = snprintf(filename, sizeof(filename), "%s/pages.conf", spool_directory);
+    FILE *file = length > 0 && (size_t)length < sizeof(filename) ? fopen(filename, "r") : NULL;
+    if (file != NULL) {
+        char rotation[8], blank[8], extra[2];
+        int fields = fscanf(file, "%7s %7s %1s", rotation, blank, extra);
+        fclose(file);
+        if (fields == 2 && (!strcmp(rotation, "0") || !strcmp(rotation, "180")) &&
+            (!strcmp(blank, "off") || !strcmp(blank, "on"))) {
+            state->rotate_pages = !strcmp(rotation, "180");
+            state->skip_blank = !strcmp(blank, "on");
+        } else {
+            papplLogJob(job, PAPPL_LOGLEVEL_WARN, "Invalid pages.conf. Using default page settings.");
+        }
+    }
+
+    ipp_attribute_t *rotate = papplJobGetAttribute(job, ROTATE_OPTION);
+    ipp_attribute_t *skip = papplJobGetAttribute(job, SKIP_BLANK_OPTION);
+    if (ippGetValueTag(rotate) == IPP_TAG_BOOLEAN && ippGetCount(rotate) == 1)
+        state->rotate_pages = ippGetBoolean(rotate, 0);
+    if (ippGetValueTag(skip) == IPP_TAG_BOOLEAN && ippGetCount(skip) == 1)
+        state->skip_blank = ippGetBoolean(skip, 0);
+    // Keep every logical page in duplex jobs so front/back pairing cannot shift.
+    state->skip_blank = state->skip_blank && !state->duplex;
+}
+
 static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_t *device)
 {
     (void)device;
@@ -78,6 +112,7 @@ static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
         free(state);
         return false;
     }
+    read_page_settings(job, state);
     m1520d_tone_settings_t tone_settings = {0};
     if (!m1520d_read_tone_settings(spool_directory, &tone_settings))
         papplLogJob(job, PAPPL_LOGLEVEL_WARN, "Invalid tone.conf. Using neutral local tone settings.");
@@ -104,6 +139,7 @@ static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
 static bool start_page(pappl_job_t *job, pappl_pr_options_t *options,
     pappl_device_t *device, unsigned page)
 {
+    (void)device;
     (void)page;
     struct raster_job *state = papplJobGetData(job);
     const struct m1520d_media *media = state->media;
@@ -138,11 +174,7 @@ static bool start_page(pappl_job_t *job, pappl_pr_options_t *options,
     if (row_scale == 2)
         state->first_row = malloc(state->printable_width);
     state->failed = state->bitmap == NULL || (row_scale == 2 && state->first_row == NULL);
-    if (!state->failed && state->x_dpi == 0) {
-        unsigned copies = options->copies > 0 && options->copies <= 99 ? (unsigned)options->copies : 1;
-        state->x_dpi = x_dpi;
-        state->failed = !lhpl_start_job(write_device, device, copies, state->duplex, state->x_dpi);
-    }
+    state->x_dpi = x_dpi;
     return !state->failed;
 }
 
@@ -207,16 +239,35 @@ static void rotate_image(struct raster_job *state)
     }
 }
 
+static bool page_is_blank(const struct raster_job *state)
+{
+    size_t size = (size_t)state->stride * state->media->raster_height;
+    for (size_t i = 0; i < size; ++i)
+        if (state->bitmap[i] != 0)
+            return false;
+    return true;
+}
+
 static bool end_page(pappl_job_t *job, pappl_pr_options_t *options,
     pappl_device_t *device, unsigned page)
 {
-    (void)options;
     struct raster_job *state = papplJobGetData(job);
     bool ok = !state->failed && state->rows == state->media->raster_height;
     if (ok && !papplJobIsCanceled(job)) {
-        if (state->rotate_back && page % 2 == 1)
-            rotate_image(state);
-        ok = lhpl_print_page(write_device, device, state->media, state->x_dpi, state->bitmap);
+        if (state->skip_blank && page_is_blank(state)) {
+            papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Skipped blank page %u.", page + 1);
+        } else {
+            if (!state->started) {
+                unsigned copies = options->copies > 0 && options->copies <= 99 ? (unsigned)options->copies : 1;
+                state->started = true;
+                ok = lhpl_start_job(write_device, device, copies, state->duplex, state->x_dpi);
+            }
+            bool rotate_back = state->rotate_back && page % 2 == 1;
+            if (ok && state->rotate_pages != rotate_back)
+                rotate_image(state);
+            if (ok)
+                ok = lhpl_print_page(write_device, device, state->media, state->x_dpi, state->bitmap);
+        }
     }
     free(state->bitmap);
     state->bitmap = NULL;
@@ -230,7 +281,7 @@ static bool end_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_
 {
     (void)options;
     struct raster_job *state = papplJobGetData(job);
-    bool ok = state->x_dpi == 0 || lhpl_end_job(write_device, device);
+    bool ok = !state->started || lhpl_end_job(write_device, device);
     papplDeviceFlush(device);
     ok = ok && !state->failed && !m1520d_usb_failed(device);
     free(state->bitmap);
@@ -273,9 +324,11 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
     driver->ppm = 22;
     driver->quality_default = IPP_QUALITY_NORMAL;
     driver->darkness_supported = 50;
-    driver->num_vendor = M1520D_TONE_BANDS;
+    driver->num_vendor = M1520D_TONE_BANDS + 2;
     for (size_t i = 0; i < M1520D_TONE_BANDS; ++i)
         driver->vendor[i] = m1520d_tone_names[i];
+    driver->vendor[M1520D_TONE_BANDS] = ROTATE_OPTION;
+    driver->vendor[M1520D_TONE_BANDS + 1] = SKIP_BLANK_OPTION;
     driver->color_supported = driver->color_default = PAPPL_COLOR_MODE_MONOCHROME;
     driver->raster_types = PAPPL_PWG_RASTER_TYPE_BLACK_1 | PAPPL_PWG_RASTER_TYPE_SGRAY_8;
     driver->force_raster_type = PAPPL_PWG_RASTER_TYPE_NONE;
@@ -316,8 +369,12 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
         snprintf(name, sizeof(name), "%s-supported", m1520d_tone_names[i]);
         ippAddRange(*attributes, IPP_TAG_PRINTER, name, -3, 3);
     }
+    ippAddBoolean(*attributes, IPP_TAG_PRINTER, ROTATE_OPTION "-default", false);
+    ippAddBoolean(*attributes, IPP_TAG_PRINTER, ROTATE_OPTION "-supported", true);
+    ippAddBoolean(*attributes, IPP_TAG_PRINTER, SKIP_BLANK_OPTION "-default", false);
+    ippAddBoolean(*attributes, IPP_TAG_PRINTER, SKIP_BLANK_OPTION "-supported", true);
     const char *processing[] = {"print-color-mode", "print-content-optimize", "print-darkness", "printer-resolution",
-        m1520d_tone_names[0], m1520d_tone_names[1], m1520d_tone_names[2]};
+        m1520d_tone_names[0], m1520d_tone_names[1], m1520d_tone_names[2], ROTATE_OPTION, SKIP_BLANK_OPTION};
     ippAddStrings(*attributes, IPP_TAG_PRINTER, IPP_TAG_KEYWORD, "print-processing-attributes-supported",
         sizeof(processing) / sizeof(processing[0]), NULL, processing);
     return true;
