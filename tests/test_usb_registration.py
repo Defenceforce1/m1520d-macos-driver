@@ -132,7 +132,7 @@ class Registration(unittest.TestCase):
         for d in (app / "Contents/Helpers", app / "Contents/Resources", module / "Contents/MacOS"):
             d.mkdir(parents=True, exist_ok=True)
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle}))
-        (app / "Contents/Resources/setup.sh").write_text(self.isolate("scripts/setup.sh"))
+        (app / "Contents/Resources/setup.sh").write_text(self.isolate("scripts/native-settings.sh"))
         (app / "Contents/Resources/M1520D.ppd").write_text(self.isolate("src/cups/M1520D.ppd"))
         (module / "Contents/MacOS/M1520DScanner").touch()
         binary = app / "Contents/Helpers/m1520d-cups-filter"

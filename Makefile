@@ -122,8 +122,14 @@ NATIVE_SETTINGS_APP = build/native/M1520D.app
 .PHONY: settings-native
 settings-native: $(NATIVE_SETTINGS_APP)/Contents/_CodeSignature/CodeResources
 
-$(NATIVE_SETTINGS_APP)/Contents/_CodeSignature/CodeResources: $(SETTINGS_APP)/Contents/_CodeSignature/CodeResources $(ICA_APP)/Contents/_CodeSignature/CodeResources build/m1520d-cups-filter src/cups/M1520D.ppd
-	/usr/bin/ditto '$(SETTINGS_APP)' '$(NATIVE_SETTINGS_APP)'
+$(NATIVE_SETTINGS_APP)/Contents/_CodeSignature/CodeResources: $(ICA_APP)/Contents/_CodeSignature/CodeResources $(SETTINGS_SOURCES) $(SETTINGS_TONE) src/settings/module.modulemap src/settings/Info.plist src/settings/InfoPlist.strings scripts/native-settings.sh build/m1520d-cups-filter build/m1520d-device-info src/cups/M1520D.ppd Makefile
+	rm -rf '$(NATIVE_SETTINGS_APP)'
+	mkdir -p '$(NATIVE_SETTINGS_APP)/Contents/MacOS' '$(NATIVE_SETTINGS_APP)/Contents/Helpers' '$(NATIVE_SETTINGS_APP)/Contents/Resources/zh-Hans.lproj'
+	xcrun swiftc -swift-version 5 -module-cache-path build/swift-module-cache -O -target arm64-apple-macosx$(TARGET) -I src/settings $(SETTINGS_SOURCES) $(SETTINGS_TONE) -o '$(NATIVE_SETTINGS_APP)/Contents/MacOS/M1520DSettings'
+	install -m 644 src/settings/Info.plist '$(NATIVE_SETTINGS_APP)/Contents/Info.plist'
+	install -m 644 src/settings/InfoPlist.strings '$(NATIVE_SETTINGS_APP)/Contents/Resources/zh-Hans.lproj/'
+	install -m 755 scripts/native-settings.sh '$(NATIVE_SETTINGS_APP)/Contents/Resources/setup.sh'
+	install -m 755 build/m1520d-capture build/m1520d-device-info '$(NATIVE_SETTINGS_APP)/Contents/Helpers/'
 	mkdir -p '$(NATIVE_SETTINGS_APP)/Contents/PlugIns'
 	/usr/bin/ditto '$(ICA_APP)' '$(NATIVE_SETTINGS_APP)/Contents/PlugIns/M1520D-Scanner.app'
 	install -m 755 build/m1520d-cups-filter '$(NATIVE_SETTINGS_APP)/Contents/Helpers/m1520d-cups-filter'

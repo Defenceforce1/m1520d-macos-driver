@@ -5,7 +5,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>CFBundleDisplayName</key>
-    <string>M1520D 打印设置</string>
+    <string>领像 M1520D 打印与扫描</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -22,13 +22,13 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>M1520D 打印设置</string>
+    <string>领像 M1520D 打印与扫描</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.19.3</string>
+    <string>0.19.4</string>
     <key>CFBundleVersion</key>
-    <string>26</string>
+    <string>27</string>
     <key>LSMinimumSystemVersion</key>
     <string>27.2</string>
 </dict>
