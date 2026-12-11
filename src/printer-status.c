@@ -9,6 +9,8 @@ enum {
     DRUM_OFFSET = 4,
     STATE_OFFSET = 9,
     TOTAL_PAGES_OFFSET = 80,
+    DEVICE_SLEEPING = 0x02,
+    DEVICE_WARMING_UP = 0x03,
     FIRST_JAM = 0xba,
     NO_FEED = 0xbd,
     LAST_JAM = 0xc0,
@@ -71,7 +73,11 @@ m1520d_device_id_result_t m1520d_decode_device_id(m1520d_printer_status_t *statu
             return M1520D_INVALID_DEVICE_ID;
 
         unsigned state = payload[STATE_OFFSET];
+        status->idle = state == 0;
+        status->scanner_active = state == 0x6a || state == 0x6b || state == 0x6d;
         status->scanner_home_fault = state == SCANNER_HOME;
+        status->sleeping = state == DEVICE_SLEEPING;
+        status->warming_up = state == DEVICE_WARMING_UP;
         unsigned toner = payload[TONER_OFFSET];
         status->toner_percent = toner <= 100 && state != TONER_MISSING ? (int)toner : -1;
         // The OEM status utility reads DrumStatusLifeRemain and TotalCounter here.

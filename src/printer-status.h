@@ -13,7 +13,11 @@ typedef struct m1520d_printer_status {
     int drum_percent;   // 0–100, or -1 if unavailable.
     int64_t total_pages; // Device lifetime counter, or -1 if unavailable.
     bool readiness_known;
+    bool idle; // Explicit STS 0x00. An unknown device code is not an idle sample.
     bool scanner_home_fault;
+    bool scanner_active; // STS observed during original ICA scan and carriage return.
+    bool sleeping; // IEEE 1284 STS, not the scanner protocol's busy code.
+    bool warming_up;
 } m1520d_printer_status_t;
 
 static inline m1520d_printer_status_t m1520d_unknown_status(void)

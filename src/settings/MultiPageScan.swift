@@ -236,7 +236,8 @@ final class MultiPageScanModel: ObservableObject {
     func scan() async {
         let format: ScanImageFormat = mode == .blackAndWhite ? .png : .jpeg
         guard !busy, let region = ScanRegion(dpi: dpi, mode: mode, format: format,
-                                            threshold: UInt8(clamping: threshold)) else { return }
+                                            threshold: UInt8(clamping: threshold),
+                                            whitePaperCorrection: ScanPreferences.whitePaperCorrection()) else { return }
         busy = true
         hasError = false
         feedback = "正在扫描第 \(pages.count + 1) 页…"
@@ -265,7 +266,7 @@ final class MultiPageScanModel: ObservableObject {
             selection = page.id
             feedback = ""
         } catch is CancellationError {
-            feedback = "已取消扫描。"
+            feedback = "已取消，本次未保存。扫描器可能仍在收尾，重扫会先检查设备状态。"
         } catch {
             if (error as NSError).domain == "M1520D USB capture" {
                 fail("扫描失败。请检查 USB 连接、设备面板，以及是否有其他扫描任务正在使用设备。")

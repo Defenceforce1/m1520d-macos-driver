@@ -6,7 +6,8 @@ struct ScanRetentionTest {
     private static let status = "/eSCL/ScannerStatus"
     private static let settings = Data("<ScanSettings><XResolution>75</XResolution></ScanSettings>".utf8)
 
-    static func main() {
+    static func main() throws {
+        try checkCancelledWorker()
         let small = ScanService { _, _ in Data([1, 2, 3]) }
         let first = accepted(small)
         waitFor(small, first, toContain: "Completed")
@@ -24,7 +25,7 @@ struct ScanRetentionTest {
         interrupted.onSent?(false)
         let retry = call(small, "GET", first + "/NextDocument")
         precondition(retry.status == 200 && retry.body == interrupted.body)
-        retry.onSent?(true)
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(30)) { retry.onSent?(true) }
         precondition(call(small, "GET", first + "/NextDocument").status == 404)
 
         let third = accepted(small)
@@ -70,6 +71,48 @@ struct ScanRetentionTest {
         let body = method == "POST" ? settings : Data()
         let fields = method == "POST" ? ["content-type": "application/xml"] : [:]
         return service.respond(HTTPRequest(method: method, path: path, headers: fields, body: body))
+    }
+
+    private static func checkCancelledWorker() throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false,
+                                  attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: folder) }
+        let helper = folder.appendingPathComponent("mock-" + UUID().uuidString)
+        defer {
+            try? files.removeItem(at: files.temporaryDirectory
+                .appendingPathComponent("io.github.m1520d.\(helper.lastPathComponent).draining"))
+        }
+        let script = """
+        #!/bin/sh
+        cd "${0%/*}" || exit 1
+        touch started
+        cat >/dev/null
+        touch draining
+        for i in 1 2 3 4 5; do
+            test -f release && exit 24
+            sleep 1
+        done
+        exit 1
+        """
+        try script.write(to: helper, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let service = ScanService(binary: helper)
+        let job = accepted(service)
+        func awaitState(_ ready: () -> Bool) {
+            let deadline = DispatchTime.now() + .seconds(4)
+            while !ready() && DispatchTime.now() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+            precondition(ready())
+        }
+        awaitState { files.fileExists(atPath: folder.appendingPathComponent("started").path) }
+        precondition(call(service, "DELETE", job).status == 200)
+        precondition(call(service, "GET", job + "/NextDocument").status == 404)
+        awaitState { files.fileExists(atPath: folder.appendingPathComponent("draining").path) }
+        precondition(service.hasPendingWork && call(service, "POST", jobs).status == 503)
+        try Data().write(to: folder.appendingPathComponent("release"))
+        awaitState { !service.hasPendingWork }
+        print("eSCL cancellation acknowledged; platen stays busy until helper release: OK")
     }
 
     private static func accepted(_ service: ScanService) -> String {

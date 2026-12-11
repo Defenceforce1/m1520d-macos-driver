@@ -133,6 +133,10 @@ $host
 </dict></dict></dict>" "$plist"
 )
 
+usb_queue_sharing() {
+    /usr/bin/lpoptions -p "$QUEUE" | tr ' ' '\n' | sed -n 's/^printer-is-shared=//p'
+}
+
 set_usb_airprint() (
     uses_usb_queue
     bundle=$(dirname "$ROOT")
@@ -145,52 +149,104 @@ end run
 APPLESCRIPT
         exit $?
     fi
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin
+    export PATH LC_ALL=C
+    unset CUPS_SERVER IPP_PORT
+    exec 9<"$0"
+    /usr/bin/lockf -t 5 9
+    uses_usb_queue
+    grep -Fq ' /Applications/M1520D.app/Contents/Helpers/m1520d-cups-filter"' "/etc/cups/ppd/$QUEUE.ppd"
     case "$1" in
-        serve)
-            /usr/sbin/lpadmin -p "$QUEUE" -o printer-is-shared=false
-            if launchctl print "$USB_AIRPRINT_SERVICE" >/dev/null 2>&1; then
-                launchctl bootout "$USB_AIRPRINT_SERVICE"
+        serve) shared=false ;;
+        airprint)
+            shared=true
+            if ! /usr/sbin/cupsctl | grep -Fxq '_share_printers=1'; then
+                echo '请先在「系统设置 → 通用 → 共享」开启打印机共享。' >&2
+                exit 1
             fi
-            rm -f "$USB_AIRPRINT_PLIST"
-            exit 0
+            queue_url="ipp://127.0.0.1:631/printers/$QUEUE"
+            uuid=$(/usr/bin/ipptool -tv -T 3 "$queue_url" /usr/share/cups/ipptool/get-printer-attributes.test |
+                sed -n 's/^.*printer-uuid (uri) = urn:uuid:\([0-9A-Fa-f-]*\)$/\1/p')
+            [ "${#uuid}" -eq 36 ]
             ;;
-        airprint) ;;
         *) exit 2 ;;
     esac
-    if ! /usr/sbin/cupsctl | grep -Fxq '_share_printers=1'; then
-        echo '请先在「系统设置 → 通用 → 共享」开启打印机共享。' >&2
+    previous_shared=$(usb_queue_sharing)
+    case "$previous_shared" in true|false) ;; *) exit 1 ;; esac
+    loaded=false
+    if launchctl print "$USB_AIRPRINT_SERVICE" >/dev/null 2>&1; then loaded=true; fi
+    [ ! -L "$USB_AIRPRINT_PLIST" ]
+    if [ -e "$USB_AIRPRINT_PLIST" ]; then
+        [ -f "$USB_AIRPRINT_PLIST" ]
+        [ "$(plutil -extract Label raw "$USB_AIRPRINT_PLIST")" = "$USB_AIRPRINT_LABEL" ]
+        [ "$(plutil -extract ProgramArguments.3 raw "$USB_AIRPRINT_PLIST")" = m1520d-airprint ]
+    elif $loaded; then
+        echo '找不到现有注册的配置，已保留原设置。' >&2
         exit 1
     fi
-    if launchctl print "$USB_AIRPRINT_SERVICE" >/dev/null 2>&1; then
-        /usr/sbin/lpadmin -p "$QUEUE" -o printer-is-shared=true
-        exit 0
-    fi
-    [ ! -e "$USB_AIRPRINT_PLIST" ] && [ ! -L "$USB_AIRPRINT_PLIST" ] || {
-        echo '请先关闭旧的 AirPrint 注册，再重新开启。' >&2
-        exit 1
+
+    work=$(mktemp -d "/var/run/$USB_AIRPRINT_LABEL.XXXXXX")
+    staging="$work/next.plist"
+    replaced=false
+    tried_share=false
+    finish_registration() {
+        status=$?
+        trap - EXIT HUP INT TERM
+        if [ "$status" -ne 0 ]; then
+            if $tried_share; then
+                /usr/sbin/lpadmin -p "$QUEUE" -o "printer-is-shared=$previous_shared" || echo '恢复队列共享状态失败。' >&2
+            fi
+            if $replaced; then
+                if launchctl print "$USB_AIRPRINT_SERVICE" >/dev/null 2>&1; then
+                    launchctl bootout "$USB_AIRPRINT_SERVICE" || echo '撤回新注册失败。' >&2
+                fi
+                if [ -e "$work/previous.plist" ]; then
+                    mv -f "$work/previous.plist" "$USB_AIRPRINT_PLIST"
+                    if $loaded; then launchctl bootstrap system "$USB_AIRPRINT_PLIST"; fi
+                else
+                    rm -f "$USB_AIRPRINT_PLIST"
+                fi
+            fi
+        fi
+        rm -rf "$work"
+        exit "$status"
     }
-    queue_url="ipp://127.0.0.1:631/printers/$QUEUE"
-    uuid=$(/usr/bin/ipptool -tv -T 3 "$queue_url" /usr/share/cups/ipptool/get-printer-attributes.test |
-        sed -n 's/^.*printer-uuid (uri) = urn:uuid:\([0-9A-Fa-f-]*\)$/\1/p')
-    [ "${#uuid}" -eq 36 ]
-    staging=$(mktemp "$USB_AIRPRINT_PLIST.XXXXXX")
-    trap 'rm -f "$staging"' EXIT
+    trap finish_registration EXIT
     trap 'exit 1' HUP INT TERM
     plutil -create xml1 "$staging"
     plutil -insert Label -string "$USB_AIRPRINT_LABEL" "$staging"
     plutil -insert ProgramArguments -array "$staging"
+    # This must still work after the app and its helpers have been removed.
     clean='set -eu
-if [ -d /Applications/M1520D.app ]; then exit 0; fi
+export LC_ALL=C
+unset CUPS_SERVER IPP_PORT
 marker=/var/run/io.github.m1520d.settings.installing
-if [ -e "$marker" ] && [ -n "$(/usr/bin/find "$marker" -mmin -10 -print)" ]; then exit 0; fi
+app=/Applications/M1520D.app
+check_absent() {
+    if [ -e "$app" ] || [ -L "$app" ]; then exit 0; fi
+    if [ -e "$marker" ] && [ -n "$(/usr/bin/find "$marker" -mmin -10 -print)" ]; then exit 0; fi
+}
+check_absent
 ppd="/etc/cups/ppd/$1.ppd"
-if /usr/bin/lpstat -v "$1" 2>/dev/null | /usr/bin/grep -Fq "usb://Lenovo/M1520D?serial="; then
-    if /usr/bin/grep -Fq /Applications/M1520D.app/Contents/Helpers/m1520d-cups-filter "$ppd"; then
-        /usr/sbin/lpadmin -x "$1"
+if [ -f "$ppd" ] && /usr/bin/grep -Fq " $app/Contents/Helpers/m1520d-cups-filter\"" "$ppd"; then
+    if ! route=$(/usr/bin/lpstat -v "$1" 2>/dev/null); then
+        # An orphaned PPD may outlive a removed queue. Defer if CUPS is down.
+        /usr/bin/lpstat -v >/dev/null 2>&1 || exit 0
+        route=
     fi
+    case "$route" in
+        *://*usb://*) ;; # A different URI containing the USB route.
+        *"usb://Lenovo/M1520D?serial="*)
+            jobs=$(/usr/bin/lpstat -W not-completed -o "$1") || exit 0
+            [ -z "$jobs" ] || exit 0
+            check_absent
+            /usr/sbin/lpadmin -x "$1"
+            ;;
+    esac
 fi
+check_absent
 link="/Library/Image Capture/Devices/io.github.m1520d.settings.ica.app"
-if [ -L "$link" ] && [ "$(/usr/bin/readlink "$link")" = /Applications/M1520D.app/Contents/PlugIns/M1520D-Scanner.app ]; then
+if [ -L "$link" ] && [ "$(/usr/bin/readlink "$link")" = "$app/Contents/PlugIns/M1520D-Scanner.app" ]; then
     /bin/rm "$link"
 fi
 /bin/rm -f "$2"
@@ -201,15 +257,26 @@ fi
         index=$((index + 1))
     done
     plutil -insert KeepAlive -xml '<dict><key>PathState</key><dict><key>/Applications/M1520D.app</key><false/></dict></dict>' "$staging"
-    write_bonjour_event "$staging" cups-airprint "$uuid"
+    plutil -insert ThrottleInterval -integer 30 "$staging"
+    if $shared; then write_bonjour_event "$staging" cups-airprint "$uuid"; fi
+    plutil -lint "$staging" >/dev/null
     chmod 644 "$staging"
     chown root:wheel "$staging"
-    mv -f "$staging" "$USB_AIRPRINT_PLIST"
-    if ! launchctl bootstrap system "$USB_AIRPRINT_PLIST" ||
-        ! /usr/sbin/lpadmin -p "$QUEUE" -o printer-is-shared=true; then
-        launchctl bootout "$USB_AIRPRINT_SERVICE" 2>/dev/null || true
-        rm -f "$USB_AIRPRINT_PLIST"
-        exit 1
+    if ! $loaded || ! cmp -s "$staging" "$USB_AIRPRINT_PLIST"; then
+        if [ -f "$USB_AIRPRINT_PLIST" ]; then cp -p "$USB_AIRPRINT_PLIST" "$work/previous.plist"; fi
+        if $loaded; then launchctl bootout "$USB_AIRPRINT_SERVICE"; fi
+        replaced=true
+        mv -f "$staging" "$USB_AIRPRINT_PLIST"
+        launchctl bootstrap system "$USB_AIRPRINT_PLIST"
+        launchctl print "$USB_AIRPRINT_SERVICE" >/dev/null
+    fi
+    if [ "$shared" != "$previous_shared" ]; then
+        tried_share=true
+        /usr/sbin/lpadmin -p "$QUEUE" -o "printer-is-shared=$shared"
+        [ "$(usb_queue_sharing)" = "$shared" ] || {
+            echo '打印队列的实际共享状态与请求不符，正在恢复原设置。' >&2
+            exit 1
+        }
     fi
 )
 
@@ -510,6 +577,7 @@ owns_queue() {
 uses_usb_queue() {
     route=$(/usr/bin/lpstat -v "$QUEUE" 2>/dev/null) || return 1
     case "$route" in
+        *://*usb://*) return 1 ;;
         *'usb://Lenovo/M1520D?serial='*) return 0 ;;
         *) return 1 ;;
     esac
@@ -644,7 +712,8 @@ session-mode)
         case "$#" in
             1)
                 if launchctl print "$USB_AIRPRINT_SERVICE" >/dev/null 2>&1 &&
-                    /usr/bin/lpoptions -p "$QUEUE" | tr ' ' '\n' | grep -Fxq printer-is-shared=true; then
+                    plutil -extract LaunchEvents xml1 -o - "$USB_AIRPRINT_PLIST" 2>/dev/null | grep -Fq '<key>m1520d-cups-airprint</key>' &&
+                    [ "$(usb_queue_sharing)" = true ]; then
                     printf '%s\n' airprint
                 else
                     printf '%s\n' serve

@@ -30,6 +30,8 @@ ppd="/etc/cups/ppd/$queue.ppd"
 filter="$app/Contents/Helpers/m1520d-cups-filter"
 legacy_route=ipp://127.0.0.1:18631/ipp/print
 marker="/var/run/$bundle_id.installing"
+registration=/Library/LaunchDaemons/io.github.m1520d.cups.airprint.plist
+service=system/io.github.m1520d.cups.airprint
 
 discover_usb() {
     lpinfo --include-schemes usb -v | sed -n 's|^direct \(usb://Lenovo/M1520D?serial=[A-Za-z0-9][A-Za-z0-9]*\)$|\1|p'
@@ -67,7 +69,8 @@ case "$phase" in
                     ;;
                 *) fail '同名打印队列已被其他驱动使用。' ;;
             esac
-            [ -z "$(lpstat -W not-completed -o "$queue")" ] || fail '请等打印队列中的作业完成后再安装。'
+            jobs=$(lpstat -W not-completed -o "$queue") || fail '无法读取打印队列的作业状态。'
+            [ -z "$jobs" ] || fail '请等打印队列中的作业完成后再安装。'
             [ -r "$ppd" ] || fail '无法备份现有打印队列。'
         fi
         mkdir -m 700 "$state"
@@ -76,8 +79,22 @@ case "$phase" in
             cp "$ppd" "$state/previous.ppd"
             printf '%s\n' "$original_route" > "$state/previous-route"
             sharing=$(lpoptions -p "$queue" | tr ' ' '\n' | sed -n 's/^printer-is-shared=//p')
-            if [ "$sharing" != true ]; then sharing=false; fi
+            case "$sharing" in true|false) ;; *) fail '无法读取打印队列的共享状态。' ;; esac
             printf '%s\n' "$sharing" > "$state/previous-sharing"
+        fi
+        if [ "$profile" = native ]; then
+            [ ! -L "$registration" ] || fail 'AirPrint 注册路径已被其他文件占用。'
+            if [ -e "$registration" ]; then
+                [ -f "$registration" ] &&
+                    [ "$(plutil -extract Label raw "$registration")" = "${service#system/}" ] &&
+                    [ "$(plutil -extract ProgramArguments.3 raw "$registration")" = m1520d-airprint ] ||
+                    fail 'AirPrint 注册路径已被其他服务占用。'
+                cp -p "$registration" "$state/previous.plist"
+            fi
+            if launchctl print "$service" >/dev/null 2>&1; then
+                [ -f "$state/previous.plist" ] || fail '无法备份已有 AirPrint 注册。'
+                touch "$state/previous-loaded"
+            fi
         fi
         if [ -L "$scanner_link" ]; then touch "$state/previous-link"; fi
         if [ -d "$app" ]; then /usr/bin/ditto "$app" "$state/previous.app"; fi
@@ -87,12 +104,19 @@ case "$phase" in
     postinstall)
         [ -f "$state/prepared" ] || fail '无法读取安装预检结果。'
         queue_modified=false
-        added_airprint=false
+        registered=false
         rollback() {
             result=$?
-            rm -f "$marker"
-            [ "$result" -ne 0 ] || return 0
-            if $added_airprint; then /bin/sh "$app/Contents/Resources/setup.sh" session-mode serve || true; fi
+            [ "$result" -ne 0 ] || { rm -f "$marker"; return 0; }
+            if $registered; then
+                launchctl bootout "$service" 2>/dev/null || true
+                if [ -f "$state/previous.plist" ]; then
+                    cp -p "$state/previous.plist" "$registration"
+                    if [ -f "$state/previous-loaded" ]; then launchctl bootstrap system "$registration"; fi
+                else
+                    rm -f "$registration"
+                fi
+            fi
             if $queue_modified; then
                 if [ -f "$state/previous.ppd" ]; then
                     lpadmin -p "$queue" -v "$(cat "$state/previous-route")" -P "$state/previous.ppd" \
@@ -108,12 +132,15 @@ case "$phase" in
                 rm -rf "$app"
                 if [ -d "$state/previous.app" ]; then /usr/bin/ditto "$state/previous.app" "$app"; fi
             fi
+            rm -f "$marker"
         }
         trap rollback EXIT
         trap 'exit 1' HUP INT TERM
-        codesign --verify --deep --strict "$app"
-        [ -L "$scanner_link" ] && [ "$(readlink "$scanner_link")" = "$module" ]
-        [ -x "$filter" ] && [ -e "$module/Contents/MacOS/M1520DScanner" ]
+        codesign --verify --deep --strict "$app" || fail '安装后的设置 App 签名校验失败。'
+        [ -L "$scanner_link" ] && [ "$(readlink "$scanner_link")" = "$module" ] ||
+            fail '没有找到指向扫描模块的系统链接。'
+        [ -x "$filter" ] && [ -e "$module/Contents/MacOS/M1520DScanner" ] ||
+            fail '安装后的打印滤镜或扫描模块缺失。'
         usb=$(cat "$state/usb")
         [ "$(discover_usb)" = "$usb" ] || fail '安装时 USB 连接发生变化，请重新连接后再试。'
         serial=${usb##*serial=}
@@ -124,40 +151,58 @@ case "$phase" in
         sed "s|/Applications/M1520D.app/Contents/Helpers/m1520d-cups-filter|$filter|g" \
             "$app/Contents/Resources/M1520D.ppd" > "$configured"
         printf '*APScannerUUID: "%s"\n*APICADriver: True\n*APScannerModulePath: "%s"\n' "$uuid" "$module" >> "$configured"
+        if ! cupstestppd -q "$configured"; then
+            cupstestppd -v "$configured" >&2 || true
+            fail '打印队列的必需配置未通过 macOS 校验。'
+        fi
         icon="$app/Contents/Resources/M1520D.icns"
         if [ ! -r "$icon" ]; then icon='/Library/Printers/Lenovo/Icons/Lenovo CMFP.icns'; fi
         if [ -r "$icon" ]; then
-            printf '*APPrinterIconPath: "%s"\n' "$icon" >> "$configured"
-        else
-            echo '未找到可选的打印机图标，将使用 macOS 默认图标。' >&2
+            with_icon="$state/M1520D-with-icon.ppd"
+            cp "$configured" "$with_icon"
+            printf '*APPrinterIconPath: "%s"\n' "$icon" >> "$with_icon"
+            if cupstestppd -q "$with_icon"; then
+                mv -f "$with_icon" "$configured"
+            else
+                echo 'macOS 未接受可选打印机图标，将使用默认图标。' >&2
+            fi
         fi
-        cupstestppd -q "$configured"
         sharing=false
         if [ -f "$state/previous-sharing" ] && [ "$(cat "$state/previous-sharing")" = true ]; then sharing=true; fi
         queue_modified=true
-        lpadmin -p "$queue" -D "$name" -v "$usb" -P "$configured" -o "printer-is-shared=$sharing" -E
-        lpstat -v "$queue" | grep -Fq "$usb"
+        lpadmin -p "$queue" -D "$name" -v "$usb" -P "$configured" -o "printer-is-shared=$sharing" -E ||
+            fail 'macOS 未能注册打印队列。'
+        lpstat -v "$queue" | grep -Fq "$usb" || fail '打印队列未绑定到预期的 USB 设备。'
         if [ "$profile" = native ]; then
+            setup="$app/Contents/Resources/setup.sh"
+            mode=$(/bin/sh "$setup" session-mode)
             console_user=$(stat -f '%Su' /dev/console)
             console_uid=$(stat -f '%u' /dev/console)
             if [ "$console_uid" -gt 0 ] && [ "$console_user" != _mbsetupuser ]; then
-                legacy_mode=$(sudo -H -u "$console_user" /bin/sh -c '
-                    config="$HOME/Library/Application Support/Lenovo M1520D Native/session-mode"
-                    if [ -f "$config" ]; then /bin/cat "$config"; fi')
-                if [ "$legacy_mode" = airprint ]; then
-                    if ! launchctl print system/io.github.m1520d.cups.airprint >/dev/null 2>&1; then added_airprint=true; fi
-                    /bin/sh "$app/Contents/Resources/setup.sh" session-mode airprint
+                if [ -f "$state/previous-route" ] && [ "$(cat "$state/previous-route")" = "$legacy_route" ]; then
+                    legacy_mode=$(sudo -H -u "$console_user" /bin/sh -c '
+                        config="$HOME/Library/Application Support/Lenovo M1520D Native/session-mode"
+                        if [ -f "$config" ]; then /bin/cat "$config"; fi')
+                    if [ "$legacy_mode" = airprint ]; then mode=airprint; fi
                 fi
+            fi
+            # Both modes share one registration. The test profile must not
+            # replace the daily queue's service or install a second one.
+            /bin/sh "$setup" session-mode "$mode"
+            registered=true
+            if [ "$console_uid" -gt 0 ] && [ "$console_user" != _mbsetupuser ]; then
                 launchctl asuser "$console_uid" sudo -H -u "$console_user" /bin/sh \
-                    "$app/Contents/Resources/setup.sh" native-migrate
+                    "$setup" native-migrate
             fi
         fi
         rm -f "$marker"
         trap - EXIT HUP INT TERM
-        # Seed the supply cache without sending print data to the device.
-        printf '#CUPS-COMMAND\nReportLevels\n' |
-            lp -d "$queue" -t 'M1520D ReportLevels' -o job-sheets=none \
-                -o document-format=application/vnd.cups-command || true
+        # Keep isolated test installs entirely free of jobs on a USB queue.
+        if [ "$profile" = native ]; then
+            printf '#CUPS-COMMAND\nReportLevels\n' |
+                lp -d "$queue" -t 'M1520D ReportLevels' -o job-sheets=none \
+                    -o document-format=application/vnd.cups-command || true
+        fi
         ;;
     *) exit 2 ;;
 esac

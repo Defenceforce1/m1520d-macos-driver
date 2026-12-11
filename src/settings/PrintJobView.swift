@@ -214,7 +214,7 @@ final class PrintJobModel: ObservableObject {
         message = ""
     }
 
-    func submit() async {
+    func submit(shouldCancel: () -> Bool = { false }) async {
         guard let file, !busy else { return }
         guard canDuplex || sides == "one-sided" else {
             message = "当前纸张不支持自动双面。请改用 A4 或 Letter 普通纸、再生纸，或选择单面。"
@@ -286,6 +286,7 @@ final class PrintJobModel: ObservableObject {
                     rewriteWarning = "无法重写空白页，已提交原 PDF。 "
                 }
             }
+            guard !shouldCancel() else { return }
             let reply = try await runSettingsCommand(URL(fileURLWithPath: "/usr/bin/lp"), arguments: [
                 "-d", NativePrintQueue.name, "-t", title + suffix, "-n", String(copies),
                 "-o", "media=\(paper.size)", "-o", "MediaType=\(stock)", "-o", "print-quality=\(quality)",

@@ -28,9 +28,15 @@ fetch https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openss
 if [ ! -d "$OPENSSL_SOURCE" ]; then
     tar -xzf "$DEPS/openssl-3.5.10.tar.gz" -C "$DEPS"
 fi
-if [ ! -f "$OPENSSL_SOURCE/libssl.a" ] || [ ! -f "$OPENSSL_SOURCE/libcrypto.a" ]; then
+# OpenSSL embeds its configuration search path even when linked statically.
+# Never point a distributed helper at the build user's home directory.
+# Only build archives here. No files are installed under this prefix.
+openssl_prefix=/Library/Printers/M1520D/openssl
+if [ ! -f "$OPENSSL_SOURCE/libssl.a" ] || [ ! -f "$OPENSSL_SOURCE/libcrypto.a" ] ||
+    ! grep -Fqx "INSTALLTOP=$openssl_prefix" "$OPENSSL_SOURCE/Makefile" 2>/dev/null; then
     (cd "$OPENSSL_SOURCE"
-     ./Configure darwin64-arm64-cc no-shared no-tests --prefix="$DEPS/openssl-prefix"
+     if [ -f Makefile ]; then make clean; fi
+     ./Configure darwin64-arm64-cc no-shared no-tests --prefix="$openssl_prefix"
      make -j "$NPROC" build_libs)
 fi
 

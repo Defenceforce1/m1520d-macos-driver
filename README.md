@@ -2,6 +2,8 @@
 
 适用于通过 USB 连接的联想领像 **M1520D**（USB ID `17ef:56d0`），在 Apple 芯片 Mac 上以 ARM64 运行。原生安装包通过 macOS 的 CUPS 打印队列处理作业，驱动将栅格页面转换成 LHPL。扫描通过 macOS 的 ICA 模块按需打开，可另外启用局域网 AirPrint。
 
+**当前版本为 0.19.3（构建 26）。** 正式安装后已在「预览」确认 A4 和双面选项，并从「打印机与扫描仪」的同一台设备打开扫描窗口。A4 概览选区已在实机核对。[验收记录](docs/0.19.3-audit.md)
+
 ## 兼容性与功能
 
 | 功能 | 状态 |
@@ -77,9 +79,15 @@
 
 先接好 USB 并打开 M1520D，再打开原生 `.pkg` 安装包，按 macOS 提示安装。打印时从系统打印窗口选择 **Lenovo M1520D (Native)**。在「打印机与扫描仪」中选择同一个设备可打开扫描仪。在 Finder 的「应用程序」中可打开 **M1520D** 调整设置、复印或扫描多页 PDF。退出设置 App 后，系统仍可打印和扫描。
 
-本机打印和扫描由 macOS 按需调用。开启 AirPrint 时系统增加一项 Bonjour 注册。装有原厂设备图标的 Mac 会在新版打印队列上显示同一个图标。
+本机打印和扫描由 macOS 按需调用。装有原厂设备图标的 Mac 会在新版打印队列上显示同一个图标。
 
-卸载时，退出 M1520D，再将「应用程序」里的 M1520D 移到废纸篓，或用 App Cleaner & Uninstaller 移除。打印滤镜和扫描模块随 App 一起移除。AirPrint 开启时，同一项注册会在 App 移除后清理系统队列和扫描链接。如果卸载工具列出 CUPS AirPrint 注册，请将那一项留给自动清理。AirPrint 关闭时，可在「打印机与扫描仪」移除 **Lenovo M1520D (Native)**，并在 Finder 前往 `/Library/Image Capture/Devices/` 移除 `io.github.m1520d.settings.ica.app` 链接。
+从构建 17 的原生安装脚本开始，日常版只使用一条系统按需注册。开启 AirPrint 时它也负责 Bonjour 广播。关闭后只保留卸载清理规则，macOS 的「后台活动」中仍可能列出一项，空闲时无需运行 M1520D 进程。独立测试包不会安装或更改日常版的注册。
+
+卸载前请等待队列中的作业结束，退出 M1520D，再将「应用程序」里的 M1520D 移到废纸篓，或用 App Cleaner & Uninstaller 移除。打印滤镜和扫描模块会随 App 一起移除。若卸载工具列出 CUPS AirPrint 注册，请保留它，让系统在 App 移除后清理本驱动的队列、扫描链接和注册自身。升级或仍有作业时会推迟清理。
+
+在 macOS 27.3 上实测，关闭 AirPrint 后用 App Cleaner & Uninstaller 10.0.3 卸载构建 17 的独立副本，App 和安装收据先被移除，系统随即自动清理了测试队列、扫描链接和注册。详见[实测记录](docs/0.19.3-audit.md)。
+
+如果卸载工具先停用或移除了注册，自动清理可能无法执行。可在「打印机与扫描仪」中移除 **Lenovo M1520D (Native)**，再到 Finder 的 `/Library/Image Capture/Devices/` 检查 `io.github.m1520d.settings.ica.app`。只移除指向已删除 M1520D App 的链接。
 
 旧版预编译 ZIP 使用以下命令安装 IPP 服务。服务随当前用户登录启动，系统打印面板里的名称为 **Lenovo M1520D (Native)**。新版脚本将日志写入打印队列目录中的 `printer.log`，达到 2 MiB 时轮转，只留上一份 `printer.log.O`。
 
@@ -193,7 +201,7 @@ lp -d Lenovo_M1520D_Native -n 2 -o Collate=True \
 
 ## AirPrint 局域网打印
 
-原生安装包使用同一个 CUPS 队列处理 AirPrint。在「系统设置 → 通用 → 共享」开启打印机共享，再到 **M1520D** 设置 App 的「连接与共享」打开 AirPrint。macOS 会在局域网发布 **Lenovo M1520D (AirPrint)**。设置 App 退出后仍可从 iPhone 或 iPad 打印。关闭 AirPrint 会撤掉这一项注册和该队列的局域网共享。
+原生安装包使用同一个 CUPS 队列处理 AirPrint。在「系统设置 → 通用 → 共享」开启打印机共享，再到 **M1520D** 设置 App 的「连接与共享」打开 AirPrint。macOS 会在局域网发布 **Lenovo M1520D (AirPrint)**。设置 App 退出后仍可从 iPhone 或 iPad 打印。关闭 AirPrint 会撤掉该设备的 Bonjour 广播和队列共享，保留卸载清理规则，不更改 Mac 的全局共享开关。
 
 旧版 IPP 服务使用以下命令开启 AirPrint。
 

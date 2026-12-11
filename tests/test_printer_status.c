@@ -34,6 +34,10 @@ static void check_status(unsigned char toner, unsigned char state,
 {
     const unsigned char payload[108] = {[0] = toner, [9] = state};
     m1520d_printer_status_t status = decode_payload(payload, sizeof(payload), usb_reasons);
+    assert(status.idle == (state == 0));
+    assert(status.sleeping == (state == 0x02));
+    assert(status.warming_up == (state == 0x03));
+    assert(status.scanner_home_fault == (state == 0xe5));
     assert(status.toner_percent == level);
     assert(status.reasons == reasons);
 }
@@ -105,6 +109,8 @@ static void check_readiness(void)
 
 int main(void)
 {
+    check_status(70, 0, PAPPL_PREASON_NONE, 70, PAPPL_PREASON_NONE);
+    check_status(70, 3, PAPPL_PREASON_NONE, 70, PAPPL_PREASON_NONE);
     check_status(70, 2, PAPPL_PREASON_NONE, 70, PAPPL_PREASON_NONE);
     check_status(100, 2, PAPPL_PREASON_MEDIA_EMPTY, 100, PAPPL_PREASON_MEDIA_EMPTY);
     check_status(255, 0xee, PAPPL_PREASON_OTHER, -1, PAPPL_PREASON_OTHER);

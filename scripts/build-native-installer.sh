@@ -36,6 +36,7 @@ info="$root$app/Contents/Info.plist"
 /usr/bin/plutil -replace CFBundleIdentifier -string "$bundle_id" "$info"
 /usr/bin/plutil -replace CFBundleName -string "$(basename "$app" .app)" "$info"
 if [ "$profile" = test ]; then
+    /usr/bin/plutil -replace CFBundleDisplayName -string 'M1520D 打印设置（测试）' "$info"
     module="$root$app/Contents/PlugIns/M1520D-Scanner.app"
     /usr/bin/plutil -replace CFBundleIdentifier -string "$bundle_id.ica" "$module/Contents/Info.plist"
     /usr/bin/codesign --force --sign - "$module"
@@ -59,6 +60,9 @@ done
 /usr/bin/pkgbuild --analyze --root "$root" "$staging/components.plist"
 /usr/bin/plutil -replace 0.BundleIsRelocatable -bool NO "$staging/components.plist"
 version=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$info")
+if [ "$profile" = test ]; then
+    version="$version.$(/usr/bin/plutil -extract CFBundleVersion raw "$info")"
+fi
 /usr/bin/pkgbuild --root "$root" --component-plist "$staging/components.plist" --scripts "$scripts" \
     --install-location / --identifier "$bundle_id" --version "$version" "$staging/installer.pkg"
 mv -n "$staging/installer.pkg" "$output"

@@ -55,8 +55,11 @@ int main(int argc, char **argv)
     m1520d_printer_status_t status = m1520d_usb_status();
     alarm(0);
     // Negative values represent fields that the device did not report.
-    printf("{\"offline\":%s,\"tonerPercent\":%d,\"drumPercent\":%d,\"totalPages\":%" PRId64 "}\n",
+    printf("{\"offline\":%s,\"tonerPercent\":%d,\"drumPercent\":%d,\"totalPages\":%" PRId64
+           ",\"scannerHomeFault\":%s,\"sleeping\":%s,\"warmingUp\":%s}\n",
         (status.reasons & PAPPL_PREASON_OFFLINE) ? "true" : "false",
-        status.toner_percent, status.drum_percent, status.total_pages);
+        status.toner_percent, status.drum_percent, status.total_pages,
+        status.scanner_home_fault ? "true" : "false", status.sleeping ? "true" : "false",
+        status.warming_up ? "true" : "false");
     return EXIT_SUCCESS;
 }

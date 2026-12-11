@@ -143,7 +143,7 @@ final class ScanService {
         var state = State.processing
         var expiresAt = DispatchTime.distantFuture
         var image: Data?
-        var sending = false
+        var delivery: DispatchWorkItem?
         var expired = false
         var scanned = false
 
@@ -169,7 +169,9 @@ final class ScanService {
 
     convenience init(binary: URL) {
         self.init { region, shouldCancel in
-            try capture(region: region, binary: binary, shouldCancel: shouldCancel)
+            // DELETE already wakes the client. Keep reporting Processing
+            // until the capture worker has actually released the platen.
+            try capture(region: region, binary: binary, waitForRelease: true, shouldCancel: shouldCancel)
         }
     }
 
@@ -254,7 +256,7 @@ final class ScanService {
                         job.finish(.canceled, expiresAt: .now() + historyLifetime)
                     } else if job.image != nil {
                         job.state = .canceled
-                        if !job.sending { job.image = nil }
+                        if job.delivery == nil { job.image = nil }
                         job.expiresAt = .now() + historyLifetime
                     }
                     return .empty(200)
@@ -269,19 +271,29 @@ final class ScanService {
             guard job.finished.wait(timeout: .now() + .seconds(110)) == .success else {
                 return .message(503, "The scan is still in progress.", retry: true)
             }
+            // A client can receive the last bytes before the transport reports
+            // completion. Give that callback time to clear the delivered page.
+            if let delivery = lock.withLock({ job.delivery }) {
+                _ = delivery.wait(timeout: .now() + .milliseconds(250))
+            }
             return lock.withLock {
                 pruneExpired()
                 if job.expired { return .message(410, "The scan result expired before retrieval. Scan the document again.") }
                 guard job.state != .canceled, let image = job.image else { return .empty(404) }
-                guard !job.sending else { return .message(503, "This scan result is already being transferred.", retry: true) }
-                job.sending = true
+                guard job.delivery == nil else {
+                    return .message(503, "This scan result is already being transferred.", retry: true)
+                }
+                let delivery = DispatchWorkItem {}
+                job.delivery = delivery
                 return HTTPResponse(status: 200, headers: [("Content-Type", job.format.rawValue), ("Cache-Control", "no-store")],
                                     body: image, onSent: { [weak self, weak job] sent in
                     guard let self, let job else { return }
                     self.lock.withLock {
+                        guard job.delivery === delivery else { return }
                         if sent || job.state == .canceled { job.image = nil }
-                        job.sending = false
+                        job.delivery = nil
                         self.pruneExpired()
+                        delivery.perform()
                     }
                 })
             }
@@ -298,7 +310,7 @@ final class ScanService {
     private func pruneExpired() {
         let now = DispatchTime.now()
         jobs = jobs.filter { _, job in
-            if job === active || job.sending || job.expiresAt > now { return true }
+            if job === active || job.delivery != nil || job.expiresAt > now { return true }
             guard job.image != nil else { return false }
             job.image = nil
             job.expired = true

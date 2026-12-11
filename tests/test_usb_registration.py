@@ -1,0 +1,289 @@
+"""Run the native installer, shared registration and embedded removal code in a fake root."""
+from pathlib import Path
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+LABEL = "io.github.m1520d.cups.airprint"
+QUEUE = "Lenovo_M1520D_Native"
+USB = "usb://Lenovo/M1520D?serial=ISOLATED001"
+
+# No system printer, installer, launchd, GUI or privileged command on this PATH.
+STUB = r'''#!/bin/sh
+set -eu
+cd "$FAKE_ROOT"
+cmd=${0##*/}
+echo "$cmd $*" >> calls
+fail_once() {
+    if [ -e "fail-$1" ]; then rm "fail-$1"; exit 9; fi
+}
+case "$cmd" in
+    id) echo 0 ;;
+    stat) if [ "$2" = '%Su' ]; then echo test; else echo 501; fi ;;
+    codesign|cupstestppd|chown|lp) : ;;
+    lpinfo) echo "direct $TEST_USB" ;;
+    lpoptions) echo "printer-is-shared=$(cat shared)" ;;
+    cupsctl) echo "_share_printers=$(cat sharing)" ;;
+    ipptool) echo 'printer-uuid (uri) = urn:uuid:00000000-0000-0000-0000-000000000001' ;;
+    lpstat)
+        case "$1" in
+            -v) if [ "$#" = 1 ]; then fail_once cups; exit 0; fi
+                [ -f "route-$2" ] || exit 1; echo "用于$2的设备：$(cat "route-$2")" ;;
+            -W) fail_once jobs; cat jobs ;;
+            *) exit 91 ;;
+        esac ;;
+    lpadmin)
+        q=$2
+        case "$1" in
+            -x) rm -f "route-$q" "etc/cups/ppd/$q.ppd"; exit 0 ;;
+            -p) shift 2 ;;
+            *) exit 92 ;;
+        esac
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                -P) cp "$2" "etc/cups/ppd/$q.ppd"; shift 2 ;;
+                -v) echo "$2" > "route-$q"; shift 2 ;;
+                -o) if [ -e fail-ignore ]; then rm fail-ignore; exit 0; fi
+                    echo "${2#*=}" > shared; fail_once share; shift 2 ;;
+                -D) shift 2 ;;
+                -E) shift ;;
+                *) exit 93 ;;
+            esac
+        done ;;
+    launchctl)
+        case "$1" in
+            print) [ "$2" = "system/$TEST_LABEL" ] && [ -f loaded ] || exit 1 ;;
+            bootout) [ "$2" = "system/$TEST_LABEL" ]; fail_once bootout; rm loaded ;;
+            bootstrap) [ "$3" = "$FAKE_ROOT/Library/LaunchDaemons/$TEST_LABEL.plist" ]
+                       [ ! -f loaded ]; cp "$3" loaded; fail_once bootstrap ;;
+            asuser) fail_once migrate ;;
+            *) exit 94 ;;
+        esac ;;
+    sudo) cat legacy ;;
+    *) echo "Unexpected command $cmd" >&2; exit 95 ;;
+esac
+'''
+
+
+class Registration(unittest.TestCase):
+    def setUp(self):
+        self.assertNotEqual(os.geteuid(), 0, "Run as an ordinary user")
+        tmp = tempfile.TemporaryDirectory(prefix="m1520d-test-", dir="/private/tmp")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.bin = self.root / "bin"
+        self.plist = self.root / "Library/LaunchDaemons" / (LABEL + ".plist")
+        self.loaded = self.root / "loaded"
+        self.app = self.root / "Applications/M1520D.app"
+        self.link = self.root / "Library/Image Capture/Devices/io.github.m1520d.settings.ica.app"
+        self.marker = self.root / "var/run/io.github.m1520d.settings.installing"
+        self.ppd = self.root / ("etc/cups/ppd/" + QUEUE + ".ppd")
+        self.route = self.root / ("route-" + QUEUE)
+        self.shared = self.root / "shared"
+        self.setup = self.app / "Contents/Resources/setup.sh"
+        for d in (self.bin, self.app.parent, self.ppd.parent, self.marker.parent,
+                  self.link.parent, self.plist.parent):
+            d.mkdir(parents=True)
+        for name in ("dirname tr grep sed plutil chmod cat rm mkdir touch cp mv cmp find "
+                     "readlink hexdump awk mktemp basename").split():
+            (self.bin / name).symlink_to(shutil.which(name, path="/usr/bin:/bin"))
+        for name in ("id stat lpstat lpinfo lpoptions cupsctl ipptool lpadmin lp launchctl "
+                     "codesign cupstestppd chown sudo osascript").split():
+            path = self.bin / name
+            path.write_text(STUB)
+            path.chmod(0o700)
+        self.env = dict(PATH=str(self.bin), HOME=str(self.root), FAKE_ROOT=str(self.root),
+                        TEST_USB=USB, TEST_LABEL=LABEL)
+        for name, value in (("sharing", "1"), ("shared", "false"), ("jobs", ""), ("legacy", "")):
+            (self.root / name).write_text(value)
+        self.installer = self.root / "register"
+        self.installer.write_text(self.isolate("scripts/native-package-install.sh"))
+
+    def isolate(self, name):
+        script = (ROOT / name).read_text()
+        script = script.replace("PATH=/usr/bin:/bin:/usr/sbin:/sbin", "PATH=" + str(self.bin))
+        for prefix in ("/Applications/", "/Library/LaunchDaemons/", "/Library/Image Capture/",
+                       "/Library/Printers/", "/etc/cups/ppd/", "/var/run/"):
+            script = script.replace(prefix, str(self.root) + prefix)
+        script = re.sub(r"/(?:usr/)?s?bin/(lp\w*|cupsctl|ipptool|launchctl|osascript|sudo)\b",
+                        str(self.bin) + r"/\1", script)
+        return script
+
+    def execute(self, *args, fail=False):
+        run = subprocess.run(args, cwd=self.root, env=self.env, capture_output=True, text=True, timeout=12)
+        self.assertEqual(run.returncode != 0, fail, run.stderr + run.stdout)
+        return run.stdout.strip()
+
+    def install(self, profile="native", fail=False):
+        state = self.root / "install-state"
+        if state.exists():
+            shutil.rmtree(state)
+        self.execute("/bin/sh", self.installer, "preinstall", profile, "/")
+        test = profile == "test"
+        app = self.app.with_name("M1520D-Install-Test.app") if test else self.app
+        bundle = "io.github.m1520d.settings" + (".install-test" if test else "")
+        link = self.link.with_name(bundle + ".ica.app")
+        module = app / "Contents/PlugIns/M1520D-Scanner.app"
+        for d in (app / "Contents/Helpers", app / "Contents/Resources", module / "Contents/MacOS"):
+            d.mkdir(parents=True, exist_ok=True)
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle}))
+        (app / "Contents/Resources/setup.sh").write_text(self.isolate("scripts/setup.sh"))
+        (app / "Contents/Resources/M1520D.ppd").write_text(self.isolate("src/cups/M1520D.ppd"))
+        (module / "Contents/MacOS/M1520DScanner").touch()
+        binary = app / "Contents/Helpers/m1520d-cups-filter"
+        binary.touch()
+        binary.chmod(0o755)
+        if not link.is_symlink():
+            link.symlink_to(module)
+        self.execute("/bin/sh", self.installer, "postinstall", profile, "/", fail=fail)
+        self.assertFalse(self.marker.exists())
+
+    def mode(self, *args, fail=False):
+        return self.execute("/bin/sh", self.setup, "session-mode", *args, fail=fail)
+
+    def configuration(self, on):
+        self.assertEqual(list(self.plist.parent.iterdir()), [self.plist])
+        self.assertEqual(self.loaded.read_bytes(), self.plist.read_bytes())
+        config = plistlib.loads(self.plist.read_bytes())
+        self.assertEqual(config["Label"], LABEL)
+        self.assertEqual(config["KeepAlive"], {"PathState": {str(self.app): False}})
+        self.assertNotIn("RunAtLoad", config)
+        self.assertNotIn("Sockets", config)
+        self.assertEqual("LaunchEvents" in config, on)
+        if on:
+            events = config["LaunchEvents"]["com.apple.bonjour.registration"]
+            self.assertEqual(list(events), ["m1520d-cups-airprint"])
+            self.assertIn(b"rp=printers/Lenovo_M1520D_Native", events["m1520d-cups-airprint"]["TXTRecord"])
+        self.assertEqual(self.shared.read_text().strip(), str(on).lower())
+        self.assertEqual(self.mode(), "airprint" if on else "serve")
+        self.assertEqual(list(self.marker.parent.iterdir()), [])
+        return config["ProgramArguments"]
+
+    def test_toggle_and_upgrade(self):
+        self.install()
+        self.configuration(False)
+        self.mode("airprint")
+        self.configuration(True)
+        self.install()
+        self.configuration(True)
+        self.mode("serve")
+        self.configuration(False)
+        self.shared.write_text("true")
+        self.assertEqual(self.mode(), "serve")
+        self.mode("serve")
+        self.install()
+        self.configuration(False)
+        (self.root / "sharing").write_text("0")
+        self.mode("airprint", fail=True)
+        self.configuration(False)
+
+    def test_remove_when_off(self):
+        self.install()
+        self.mode("airprint")
+        self.mode("serve")
+        args = self.configuration(False)
+        self.execute(*args)
+        self.assertTrue(self.route.exists())
+        self.marker.touch()
+        self.app.rename(self.root / "Trash")
+        self.execute(*args)
+        self.assertTrue(self.route.exists())
+        self.marker.unlink()
+        (self.root / "fail-jobs").touch()
+        self.execute(*args)
+        self.assertTrue(self.route.exists())
+        (self.root / "jobs").write_text("pending-job")
+        self.execute(*args)
+        self.assertTrue(self.route.exists() and self.link.is_symlink() and self.loaded.exists())
+        (self.root / "jobs").write_text("")
+        self.execute(*args)
+        self.assertFalse(self.route.exists() or self.link.is_symlink() or self.plist.exists() or self.loaded.exists())
+
+    def test_foreign_ownership(self):
+        self.install()
+        args = self.configuration(False)
+        self.ppd.write_text("different filter")
+        self.mode("airprint", fail=True)
+        self.app.rename(self.root / "Trash")
+        self.link.unlink()
+        self.link.symlink_to("other-driver")
+        self.execute(*args)
+        self.assertTrue(self.route.exists() and self.link.is_symlink())
+        self.assertFalse(self.loaded.exists())
+
+    def test_removed_queue_and_offline_scheduler(self):
+        self.install()
+        args = self.configuration(False)
+        self.app.rename(self.root / "Trash")
+        self.route.unlink()
+        (self.root / "fail-cups").touch()
+        self.execute(*args)
+        self.assertTrue(self.link.is_symlink() and self.loaded.exists())
+        self.execute(*args)
+        self.assertFalse(self.link.is_symlink() or self.loaded.exists() or self.plist.exists())
+
+    def test_other_queue(self):
+        self.install()
+        self.mode("airprint")
+        args = self.configuration(True)
+        self.app.rename(self.root / "Trash")
+        self.route.write_text("ipp://example.invalid/usb://Lenovo/M1520D?serial=example")
+        self.execute(*args)
+        self.assertTrue(self.route.exists())
+        self.assertFalse(self.link.is_symlink() or self.loaded.exists())
+
+    def test_rollback(self):
+        self.install()
+        for before, target in ((False, "airprint"), (True, "serve")):
+            original = self.plist.read_bytes()
+            for failure in ("bootout", "bootstrap", "share", "ignore"):
+                (self.root / ("fail-" + failure)).touch()
+                self.mode(target, fail=True)
+                self.assertEqual(self.plist.read_bytes(), original)
+                self.configuration(before)
+            self.mode(target)
+        self.plist.write_bytes(plistlib.dumps({"Label": "foreign"}))
+        self.mode("airprint", fail=True)
+        self.assertEqual(plistlib.loads(self.plist.read_bytes()), {"Label": "foreign"})
+
+    def test_failed_install_and_migration(self):
+        (self.root / "fail-bootstrap").touch()
+        self.install(fail=True)
+        self.assertFalse(self.app.exists() or self.loaded.exists() or self.plist.exists()
+                         or self.link.is_symlink() or self.route.exists())
+        self.install()
+        self.mode("airprint")
+        original = self.plist.read_bytes()
+        (self.root / "fail-migrate").touch()
+        self.install(fail=True)
+        self.assertEqual(self.plist.read_bytes(), original)
+        self.configuration(True)
+
+    def test_test_profile_is_isolated(self):
+        self.install("test")
+        self.assertFalse(self.route.exists() or self.loaded.exists() or self.plist.exists()
+                         or self.link.is_symlink() or self.app.exists())
+
+    def test_upgrade_old_registration_and_pending_job(self):
+        self.install()
+        self.mode("airprint")
+        previous = plistlib.loads(self.plist.read_bytes())
+        previous["ProgramArguments"][2] = "exit 0"
+        self.plist.write_bytes(plistlib.dumps(previous))
+        self.loaded.write_bytes(self.plist.read_bytes())
+        self.install()
+        self.assertIn("not-completed", self.configuration(True)[2])
+        shutil.rmtree(self.root / "install-state")
+        (self.root / "jobs").write_text("pending-job")
+        self.execute("/bin/sh", self.installer, "preinstall", "native", "/", fail=True)
+        self.configuration(True)
+        self.assertFalse(self.marker.exists())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

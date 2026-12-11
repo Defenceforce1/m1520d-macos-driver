@@ -6,9 +6,15 @@ struct DeviceInfo: Decodable {
     let tonerPercent: Int
     let drumPercent: Int
     let totalPages: Int64
+    let scannerHomeFault: Bool?
+    let sleeping: Bool?
+    let warmingUp: Bool?
 
     var statusMessage: String {
         if offline { return "未连接到 M1520D，请检查电源和 USB。" }
+        if scannerHomeFault == true { return "设备报告归位状态 0xE5。可正常发起扫描；若滑架有异响或扫描反复失败，请联系售后。" }
+        if warmingUp == true { return "设备正在预热，请稍后刷新。" }
+        if sleeping == true { return "设备已休眠，暂时无法确认扫描器是否就绪。" }
         if tonerPercent < 0 && drumPercent < 0 && totalPages < 0 {
             return "设备暂未返回耗材和计数数据。"
         }

@@ -2,12 +2,15 @@ DEPS ?= .deps
 TARGET ?= 27.2
 CC = xcrun clang
 CFLAGS = -std=c11 -O2 -Wall -Wextra -Werror -arch arm64 -mmacosx-version-min=$(TARGET)
+# Do not ship absolute archive and source paths in the Mach-O debug map.
+HELPER_LDFLAGS = -Wl,-S
 PAPPL = $(DEPS)/pappl
 USB = $(DEPS)/libusb-1.0.30
 SSL = $(DEPS)/openssl-3.5.10
 LIBRARIES = $(PAPPL)/pappl/libpappl.a $(USB)/libusb/.libs/libusb-1.0.a $(SSL)/libssl.a $(SSL)/libcrypto.a
 USB_STATUS = src/usb-status.c src/printer-status.c
 USB_STATUS_HEADERS = src/usb.h src/printer-status.h
+SCAN_STATUS = src/printer-status.c src/scan/CaptureResult.h $(USB_STATUS_HEADERS) $(PAPPL)/pappl/pappl.h
 USB_LIBRARY = $(USB)/libusb/.libs/libusb-1.0.a
 USB_FRAMEWORKS = -framework CoreFoundation -framework IOKit -framework Security
 ENCODER = src/lhpl.c src/tone.c src/raster.c vendor/jbig/jbig85.c vendor/jbig/jbig_ar.c
@@ -22,10 +25,10 @@ all: build/m1520d-printer build/m1520d-device-info
 deps:
 	MACOSX_DEPLOYMENT_TARGET=$(TARGET) ./scripts/build-deps.sh '$(DEPS)'
 
-build/m1520d-printer: $(SOURCES) $(ENCODER_HEADERS) $(USB_STATUS_HEADERS) $(LIBRARIES)
+build/m1520d-printer: $(SOURCES) $(ENCODER_HEADERS) $(USB_STATUS_HEADERS) $(LIBRARIES) Makefile
 	mkdir -p build
 	$(CC) $(CFLAGS) -I'$(PAPPL)' -I'$(USB)/libusb' -Ivendor/jbig $(SOURCES) \
-	    $(foreach library,$(LIBRARIES),'$(library)') -lcups -lpam -lz $(FRAMEWORKS) -o $@
+	    $(foreach library,$(LIBRARIES),'$(library)') -lcups -lpam -lz $(FRAMEWORKS) $(HELPER_LDFLAGS) -o $@
 
 .PHONY: cups-filter
 cups-filter: build/m1520d-cups-filter
@@ -34,10 +37,18 @@ build/m1520d-cups-filter: src/cups-filter.c src/printer-status.c src/printer-sta
 	mkdir -p build
 	$(CC) $(CFLAGS) -I'$(PAPPL)' -Ivendor/jbig $(filter %.c,$^) -lcups -o $@
 
-build/m1520d-device-info: src/device-info.c src/maintenance.c src/maintenance.h $(USB_STATUS) $(USB_STATUS_HEADERS) $(USB_LIBRARY) $(PAPPL)/pappl/libpappl.a
+.PHONY: test-cups-duplex
+test-cups-duplex: build/test-cups-duplex
+	./build/test-cups-duplex
+
+build/test-cups-duplex: tests/test_cups_duplex.c src/cups-filter.c src/printer-status.c src/printer-status.h $(ENCODER) $(ENCODER_HEADERS) $(PAPPL)/pappl/libpappl.a
+	mkdir -p build
+	$(CC) $(CFLAGS) -I'$(PAPPL)' -Ivendor/jbig $< src/printer-status.c $(ENCODER) -lcups -o $@
+
+build/m1520d-device-info: src/device-info.c src/maintenance.c src/maintenance.h $(USB_STATUS) $(USB_STATUS_HEADERS) $(USB_LIBRARY) $(PAPPL)/pappl/libpappl.a Makefile
 	mkdir -p build
 	$(CC) $(CFLAGS) -I'$(PAPPL)' -I'$(USB)/libusb' $(filter %.c,$^) \
-	    '$(USB_LIBRARY)' -lcups $(USB_FRAMEWORKS) -o $@
+	    '$(USB_LIBRARY)' -lcups $(USB_FRAMEWORKS) $(HELPER_LDFLAGS) -o $@
 
 build/test-lhpl: tests/test_lhpl.c src/lhpl.c vendor/jbig/jbig85.c vendor/jbig/jbig_ar.c
 	mkdir -p build
@@ -66,9 +77,9 @@ test-status: build/test-printer-status build/test-maintenance
 .PHONY: scan
 scan: build/m1520d-capture build/m1520d-scan-service
 
-build/m1520d-capture: src/scan/capture.c $(USB_LIBRARY)
+build/m1520d-capture: src/scan/capture.c $(SCAN_STATUS) $(USB_LIBRARY) Makefile
 	mkdir -p build
-	$(CC) $(CFLAGS) -I'$(USB)/libusb' $< '$(USB_LIBRARY)' $(USB_FRAMEWORKS) -o $@
+	$(CC) $(CFLAGS) -I'$(PAPPL)' -I'$(USB)/libusb' $< src/printer-status.c -lcups '$(USB_LIBRARY)' $(USB_FRAMEWORKS) $(HELPER_LDFLAGS) -o $@
 
 build/m1520d-scan-service: src/scan/HTTPServer.swift src/scan/ActivatedHTTPServer.swift src/scan/ScanRaster.swift src/scan/ScanService.swift src/scan/main.swift
 	mkdir -p build
@@ -80,7 +91,7 @@ ICA_APP = build/M1520D-Scanner.app
 .PHONY: ica
 ica: $(ICA_APP)/Contents/_CodeSignature/CodeResources
 
-build/m1520d-ica.o: src/scan/ica/Scanner.m
+build/m1520d-ica.o: src/scan/ica/Scanner.m src/scan/CaptureResult.h
 	mkdir -p build
 	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
 
@@ -137,9 +148,38 @@ $(SETTINGS_APP)/Contents/_CodeSignature/CodeResources: $(SETTINGS_SOURCES) $(SET
 	install -m 755 build/m1520d-scan-service '$(SETTINGS_APP)/Contents/Helpers/m1520d-scan-service'
 	/usr/bin/codesign --force --sign - '$(SETTINGS_APP)'
 
+.PHONY: test-usb-registration
+test-usb-registration:
+	/usr/bin/python3 tests/test_usb_registration.py
+
 .PHONY: test-scan-retention
 test-scan-retention: build/test-scan-retention
 	./build/test-scan-retention
+
+.PHONY: test-scan-native
+test-scan-native: build/test-scan-ica build/test-scan-reconnect build/test-scan-capture build/test-capture-transport
+	./build/test-scan-ica
+	./build/test-scan-reconnect
+	./build/test-scan-capture --transport-fixture
+
+# Deliberately link only the mock libusb entry points, never the USB library.
+build/test-capture-transport: tests/mock_scan_transport.c src/scan/capture.c $(SCAN_STATUS) $(USB)/libusb/libusb.h Makefile
+	mkdir -p build
+	$(CC) $(CFLAGS) -I'$(PAPPL)' -I'$(USB)/libusb' $< src/printer-status.c -lcups -o $@
+
+build/test-scan-ica: tests/test_scan_ica.m src/scan/ica/Scanner.m src/scan/CaptureResult.h
+	mkdir -p build
+	$(CC) $(CFLAGS) -fobjc-arc $< -framework Foundation -framework CoreGraphics -framework ImageIO \
+	    -framework ICADevices -o $@
+
+build/test-scan-reconnect: tests/test_scan_reconnect.c src/scan/capture.c $(SCAN_STATUS) $(USB)/libusb/libusb.h Makefile
+	mkdir -p build
+	$(CC) $(CFLAGS) -I'$(PAPPL)' -I'$(USB)/libusb' $< src/printer-status.c -lcups -o $@
+
+build/test-scan-capture: tests/test_scan_capture.swift src/scan/ScanRaster.swift
+	mkdir -p build
+	xcrun swiftc -swift-version 5 -module-cache-path build/swift-module-cache -O \
+	    -target arm64-apple-macosx$(TARGET) $^ -o $@
 
 build/test-scan-retention: tests/test_scan_retention.swift src/scan/HTTPServer.swift src/scan/ScanRaster.swift src/scan/ScanService.swift
 	mkdir -p build
@@ -154,7 +194,6 @@ build/test-scan-export: tests/test_scan_export.swift src/scan/ScanRaster.swift s
 	mkdir -p build
 	xcrun swiftc -swift-version 5 -module-cache-path build/swift-module-cache -O \
 	    -target arm64-apple-macosx$(TARGET) $^ -o $@
-
 .PHONY: test-ipp-recovery
 test-ipp-recovery: build/test-ipp-server build/test-ipp-raster
 	python3 tests/test_ipp_recovery.py

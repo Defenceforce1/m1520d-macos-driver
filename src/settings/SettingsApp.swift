@@ -144,6 +144,7 @@ final class PrintSettingsModel: ObservableObject {
 struct PrintSettingsView: View {
     @StateObject private var model: PrintSettingsModel
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(ScanPreferences.whitePaperKey) private var whitePaperCorrection = false
     let deviceInfoBinary: URL
     let driverSession: DriverSession?
 
@@ -168,6 +169,10 @@ struct PrintSettingsView: View {
                     DisclosureGroup("布局与纸张处理") { pageHandling }
                 }
                 .disabled(model.busy || !model.loaded)
+                Section("扫描设置") {
+                    Toggle("白底校色", isOn: $whitePaperCorrection)
+                        .help("适合白纸文稿。对图像捕捉和设置 App 的下一次彩色扫描生效。")
+                }
                 if let driverSession { DriverSessionSection(session: driverSession) }
             }
             .formStyle(.grouped)

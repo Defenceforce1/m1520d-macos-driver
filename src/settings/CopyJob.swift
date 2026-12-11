@@ -194,6 +194,7 @@ final class CopyJobModel: ObservableObject {
             if pages.isEmpty, (try? await NativePrintQueue.isConfigured()) != true {
                 throw CopyError.queue
             }
+            guard !discardWhenFinished else { return }
             guard let region = settings.scanRegion() else { throw CopyError.scan }
             let workspace = try self.workspace ?? TemporaryWorkspace(prefix: "M1520D-copy")
             self.workspace = workspace
@@ -284,7 +285,8 @@ final class CopyJobModel: ObservableObject {
         if settings.imageMode == .photo {
             job.tone.darkness = settings.density * 18
         }
-        await job.submit()
+        await job.submit(shouldCancel: { self.discardWhenFinished })
+        guard !discardWhenFinished else { return }
         guard job.file == nil else { throw CopyError.print(job.message) }
         clear()
         status = "复印件已提交到打印队列。"
