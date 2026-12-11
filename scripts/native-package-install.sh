@@ -27,6 +27,7 @@ state=$(dirname "$0")/install-state
 module="$app/Contents/PlugIns/M1520D-Scanner.app"
 scanner_link="/Library/Image Capture/Devices/$bundle_id.ica.app"
 ppd="/etc/cups/ppd/$queue.ppd"
+queue_icon="/Library/Printers/$bundle_id.icns"
 filter="$app/Contents/Helpers/m1520d-cups-filter"
 legacy_route=ipp://127.0.0.1:18631/ipp/print
 marker="/var/run/$bundle_id.installing"
@@ -113,6 +114,14 @@ case "$phase" in
             [ -r "$ppd" ] || fail '无法备份现有打印队列。'
         fi
         mkdir -m 700 "$state"
+        if [ -L "$queue_icon" ] || { [ -e "$queue_icon" ] && [ ! -f "$queue_icon" ]; }; then
+            fail '打印队列图标位置已被其他文件占用。'
+        fi
+        if [ -f "$queue_icon" ]; then
+            [ -n "$original_route" ] || [ -d "$app" ] || pkgutil --pkg-info "$bundle_id" >/dev/null 2>&1 ||
+                fail '打印队列图标位置已被其他文件占用。'
+            cp -p "$queue_icon" "$state/previous.icns"
+        fi
         printf '%s\n' "$usb" > "$state/usb"
         if [ -n "$original_route" ]; then
             cp "$ppd" "$state/previous.ppd"
@@ -156,6 +165,11 @@ case "$phase" in
                 else
                     rm -f "$registration"
                 fi
+            fi
+            if [ -f "$state/previous.icns" ]; then
+                mv -f "$state/previous.icns" "$queue_icon"
+            else
+                rm -f "$queue_icon"
             fi
             if $queue_modified; then
                 if [ -f "$state/previous.ppd" ]; then
@@ -204,27 +218,28 @@ case "$phase" in
         sed "s|/Applications/M1520D.app/Contents/Helpers/m1520d-cups-filter|$filter|g" \
             "$app/Contents/Resources/M1520D.ppd" > "$configured"
         printf '*APScannerUUID: "%s"\n*APICADriver: True\n*APScannerModulePath: "%s"\n' "$uuid" "$module" >> "$configured"
+        icon="$app/Contents/Resources/M1520D.icns"
+        if [ -f "$icon" ] && [ -r "$icon" ]; then
+            # CUPS requires a root-owned data file with no executable bits. The OEM
+            # ICNS is commonly 0755. Keep the original and the signed App intact.
+            install -S -o root -g wheel -m 0644 "$icon" "$queue_icon"
+            printf '*APPrinterIconPath: "%s"\n' "$queue_icon" >> "$configured"
+        else
+            rm -f "$queue_icon"
+        fi
         if ! cupstestppd -q "$configured"; then
             cupstestppd -v "$configured" >&2 || true
-            fail '打印队列的必需配置未通过 macOS 校验。'
-        fi
-        icon="$app/Contents/Resources/M1520D.icns"
-        if [ ! -r "$icon" ]; then icon='/Library/Printers/Lenovo/Icons/Lenovo CMFP.icns'; fi
-        if [ -r "$icon" ]; then
-            with_icon="$state/M1520D-with-icon.ppd"
-            cp "$configured" "$with_icon"
-            printf '*APPrinterIconPath: "%s"\n' "$icon" >> "$with_icon"
-            if cupstestppd -q "$with_icon"; then
-                mv -f "$with_icon" "$configured"
-            else
-                echo 'macOS 未接受可选打印机图标，将使用默认图标。' >&2
-            fi
+            fail '打印队列配置未通过 macOS 校验。'
         fi
         sharing=false
         if [ -f "$state/previous-sharing" ] && [ "$(cat "$state/previous-sharing")" = true ]; then sharing=true; fi
         queue_modified=true
         lpadmin -p "$queue" -D "$name" -v "$usb" -P "$configured" -o "printer-is-shared=$sharing" -E ||
             fail 'macOS 未能注册打印队列。'
+        if [ -f "$queue_icon" ]; then
+            grep -Fqx "*APPrinterIconPath: \"$queue_icon\"" "$ppd" ||
+                fail 'macOS 未保存打印队列图标。'
+        fi
         route=$(lpstat -v "$queue") && route=$(queue_uri "$route") &&
             bound=$(usb_serial "$route") && [ "$bound" = "$serial" ] ||
             fail '打印队列未绑定到预期的 USB 设备。'

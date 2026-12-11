@@ -25,6 +25,8 @@ fail_once() {
 case "$cmd" in
     id) echo "${FAKE_UID:-0}" ;;
     stat) if [ "$2" = '%Su' ]; then echo test; else echo 501; fi ;;
+    install) [ "$1 $2 $3 $4 $5 $6 $7" = "-S -o root -g wheel -m 0644" ]
+             /usr/bin/install -S -m 0644 "$8" "$9" ;;
     codesign|cupstestppd|chown|lp) : ;;
     lpinfo) echo "direct $TEST_USB" ;;
     lpoptions) echo "printer-is-shared=$(cat shared)" ;;
@@ -108,13 +110,13 @@ class Registration(unittest.TestCase):
         self.shared = self.root / "shared"
         self.setup = self.app / "Contents/Resources/setup.sh"
         for d in (self.bin, self.app.parent, self.ppd.parent, self.marker.parent,
-                  self.link.parent, self.plist.parent):
+                  self.link.parent, self.plist.parent, self.root / "Library/Printers"):
             d.mkdir(parents=True)
         for name in ("dirname tr grep sed plutil chmod cat rm mkdir touch cp mv cmp find "
                      "readlink hexdump awk mktemp basename").split():
             (self.bin / name).symlink_to(shutil.which(name, path="/usr/bin:/bin"))
         for name in ("id stat lpstat lpinfo lpoptions cupsctl ipptool lpadmin lp launchctl "
-                     "codesign cupstestppd chown sudo osascript dscl").split():
+                     "codesign cupstestppd chown sudo osascript dscl install").split():
             path = self.bin / name
             path.write_text(STUB)
             path.chmod(0o700)
@@ -152,6 +154,7 @@ class Registration(unittest.TestCase):
         module = app / "Contents/PlugIns/M1520D-Scanner.app"
         for d in (app / "Contents/Helpers", app / "Contents/Resources", module / "Contents/MacOS"):
             d.mkdir(parents=True, exist_ok=True)
+        (self.root / "Library/Printers" / (bundle + ".icns")).write_bytes(b"")
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle}))
         (app / "Contents/Resources/setup.sh").write_text(self.isolate("scripts/native-settings.sh"))
         (app / "Contents/Resources/M1520D.ppd").write_text(self.isolate("src/cups/M1520D.ppd"))
@@ -184,6 +187,36 @@ class Registration(unittest.TestCase):
         self.assertEqual(self.mode(), "airprint" if on else "serve")
         self.assertEqual(list(self.marker.parent.iterdir()), [])
         return config["ProgramArguments"]
+
+    def test_queue_icon_upgrade_rollback_and_removal(self):
+        self.install()
+        data = self.root / "Library/Printers"
+        queue_icon = data / "io.github.m1520d.settings.icns"
+        self.assertFalse(queue_icon.exists())
+        self.assertNotIn("APPrinterIconPath", self.ppd.read_text())
+        original = data / "OEM.icns"
+        original.write_bytes(b"icns-original")
+        original.chmod(0o755)
+        (self.app / "Contents/Resources/M1520D.icns").symlink_to(original)
+        self.install()
+        self.assertIn(f'*APPrinterIconPath: "{queue_icon}"', self.ppd.read_text())
+        self.assertEqual(queue_icon.read_bytes(), original.read_bytes())
+        self.assertEqual(queue_icon.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(original.stat().st_mode & 0o777, 0o755)
+        original.write_bytes(b"icns-updated")
+        (self.root / "fail-migrate").touch()
+        self.install(fail=True)
+        self.assertEqual(queue_icon.read_bytes(), b"icns-original")
+        self.install()
+        self.assertEqual(queue_icon.read_bytes(), b"icns-updated")
+        self.mode("serve")
+        self.install("test")
+        self.assertEqual(queue_icon.read_bytes(), b"icns-updated")
+        args = self.configuration(False)
+        self.app.rename(self.root / "Trash")
+        self.execute(*args)
+        self.assertFalse(queue_icon.exists())
+        self.assertTrue(original.exists())
 
     def test_toggle_and_upgrade(self):
         self.install()

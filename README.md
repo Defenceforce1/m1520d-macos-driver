@@ -2,20 +2,20 @@
 
 适用于 USB 连接的联想领像 M1520D 和 Apple 芯片 Mac。打印使用 macOS 打印窗口，扫描可从「打印机与扫描仪」或「图像捕捉」打开。日常打印和扫描无需保持设置 App 运行。
 
-## 安装 0.19.7（构建 34）
+## 安装 0.19.8（构建 35）
 
-[下载 macOS 安装包](https://github.com/Defenceforce1/m1520d-macos-driver/releases/download/v0.19.7/Lingxiang-M1520D-Print-Scan-macOS-arm64-0.19.7.pkg) · [GitHub 发布记录](https://github.com/Defenceforce1/m1520d-macos-driver/releases)
+[下载 macOS 安装包](https://github.com/Defenceforce1/m1520d-macos-driver/releases/download/v0.19.8/Lingxiang-M1520D-Print-Scan-macOS-arm64-0.19.8.pkg) · [GitHub 发布记录](https://github.com/Defenceforce1/m1520d-macos-driver/releases)
 
 1. 在 macOS 27.2 或以上的 Apple 芯片 Mac 上，用 USB 接好打印机并开机。
-2. 双击安装包并完成管理员授权。覆盖安装会沿用已有队列和 AirPrint 设置。
+2. 双击安装包并完成管理员授权。升级时，请先等队列中的作业完成，再直接覆盖安装。安装器会更新现有队列并保留 AirPrint 开关。安装完成后，重新打开打印窗口查看图标。
 3. 在阅读器按 **⌘P**，选择 **Lenovo M1520D**。要扫描，可在「系统设置 → 打印机与扫描仪」选同一台设备，点「打开扫描仪」。
 
-安装包 SHA-256 为 `f692e596c56cb2755ed88dbd0befa698fa6d1b51a527ac06c61ba27f46550867`。App 使用临时签名，公开安装包未经 Developer ID 签名或 Apple 公证。macOS 27.3 已实测，macOS 28 兼容性待验证。
+安装包 SHA-256 为 `036e3e1216abe07c142efd070c698b894e9765bb94aa26dc8fe9483fb6e4bc64`。App 使用临时签名，公开安装包未经 Developer ID 签名或 Apple 公证。macOS 27.3 已实测，macOS 28 兼容性待验证。
 
 ## 本版变化
 
 - 本机队列显示为 **Lenovo M1520D**，去掉了「Native」后缀。旧队列内部标识沿用，已保存的设置和作业继续使用原队列。如果也安装了原厂驱动，两条队列可能同名。
-- 设置 App 和打印队列使用这台 Mac 上已有的联想白色打印机图标。公开包引用原厂安装位置。未安装该图标时由 macOS 显示默认图标。
+- 修复 0.19.7 中设置 App 已显示白色联想打印机、队列仍显示通用图标的问题。安装器读取同一份本机图标，为 CUPS 保存符合权限要求的副本，并核对队列实际登记的图标路径。本机缺少原厂图标时使用系统默认图标。
 - 包含 0.19.6 的奇数页双面修复、A4 扫描与卸载改进。首次安装且系统打印机共享已开启时，iPhone 可发现 **Lenovo M1520D (AirPrint)**。升级时保留原有的共享开关。
 
 ## 使用与验收
@@ -28,7 +28,7 @@
 | 卸载或排查问题 | [完整使用指南](docs/usage.md) |
 | 从源码构建和验证 | [构建与分发](docs/build.md) |
 
-0.19.7 已核对安装包版本、App 签名、图标和队列注册回归。本次改名沿用此前已验收的打印与扫描实现。标准账户安装与跨账户设置、真实重启后的延后清理、SMB 导出仍待专门环境验收。[0.19.6 实机记录](docs/0.19.6-review.md) · [0.19.5 验收记录](docs/0.19.5-review.md) · [扫描开发记录](docs/scanning.md)
+0.19.8 的图标修复已通过 macOS CUPS 校验。隔离测试核对了队列图标与 App 图标的文件内容、32 和 128 像素渲染，以及升级、回滚和卸载。打印和扫描程序沿用 0.19.7。标准账户安装与跨账户设置、真实重启后的延后清理、SMB 导出仍待专门环境验收。[0.19.6 实机记录](docs/0.19.6-review.md) · [0.19.5 验收记录](docs/0.19.5-review.md) · [扫描开发记录](docs/scanning.md)
 
 ## 源码来源和许可证
 

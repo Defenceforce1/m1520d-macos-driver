@@ -262,6 +262,7 @@ link="/Library/Image Capture/Devices/io.github.m1520d.settings.ica.app"
 if [ -L "$link" ] && [ "$(/usr/bin/readlink "$link")" = "$app/Contents/PlugIns/M1520D-Scanner.app" ]; then
     /bin/rm "$link"
 fi
+/bin/rm -f "/Library/Printers/io.github.m1520d.settings.icns"
 # A PDF Services link belongs to its user. Drop privileges before touching
 # a home directory, including homes outside /Users.
 if accounts=$(/usr/bin/dscl . -list /Users UniqueID); then

@@ -42,7 +42,9 @@ if [ "$profile" = test ]; then
     bundle_id=io.github.m1520d.settings.install-test
     app='/Applications/M1520D-Install-Test.app'
 fi
-mkdir -p "$root/Applications" "$root/Library/Image Capture/Devices" "$scripts"
+mkdir -p "$root/Applications" "$root/Library/Image Capture/Devices" "$root/Library/Printers" "$scripts"
+# Track the generated queue icon in the package receipt without distributing OEM artwork.
+: > "$root/Library/Printers/$bundle_id.icns"
 /usr/bin/ditto "$source_dir/build/native/M1520D.app" "$root$app"
 info="$root$app/Contents/Info.plist"
 /usr/bin/plutil -replace CFBundleIdentifier -string "$bundle_id" "$info"
