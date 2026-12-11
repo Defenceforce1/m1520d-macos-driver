@@ -4,16 +4,23 @@
 #include <cups/cups.h>
 #include <cups/pwg.h>
 #include <cups/sidechannel.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static void report_supplies(double timeout)
 {
+    // A standalone filter may have reused fd 4 for an ordinary file.
+    struct stat channel;
+    if (fstat(CUPS_SC_FD, &channel) < 0 || !S_ISSOCK(channel.st_mode))
+        return;
     unsigned char reply[M1520D_DEVICE_ID_SIZE];
     int size = sizeof(reply) - 2;
     if (cupsSideChannelDoRequest(CUPS_SC_CMD_GET_DEVICE_ID, (char *)reply + 2, &size, timeout) != CUPS_SC_STATUS_OK ||
@@ -74,6 +81,64 @@ static int command_job(const char *file)
 static bool write_file(void *output, const void *bytes, size_t count)
 {
     return fwrite(bytes, 1, count, output) == count;
+}
+
+struct raster_source {
+    int fd;
+    size_t bytes_read;
+    unsigned char prefix[12];
+    unsigned char pending_byte;
+    bool has_pending_byte;
+    bool failed;
+};
+
+static ssize_t read_raster(void *context, unsigned char *buffer, size_t length)
+{
+    struct raster_source *source = context;
+    if (length == 0) return 0;
+    ssize_t count;
+    if (source->has_pending_byte) {
+        buffer[0] = source->pending_byte;
+        source->has_pending_byte = false;
+        count = 1;
+    } else {
+        do {
+            count = read(source->fd, buffer, length);
+        } while (count < 0 && errno == EINTR);
+
+        // libcups can read ahead on compressed streams. Hold back the last
+        // byte of each read so a partial final header cannot be mistaken for
+        // clean EOF just because its bytes were already buffered.
+        if (count > 1 && source->bytes_read >= 4 &&
+            (!memcmp(source->prefix, "RaS2", 4) || !memcmp(source->prefix, "2SaR", 4) ||
+             !memcmp(source->prefix, "UNIR", 4) || !memcmp(source->prefix, "RINU", 4))) {
+            source->pending_byte = buffer[--count];
+            source->has_pending_byte = true;
+        }
+    }
+    if (count < 0) source->failed = true;
+    if (count <= 0) return count;
+    if (source->bytes_read < sizeof(source->prefix)) {
+        size_t remaining = sizeof(source->prefix) - source->bytes_read;
+        size_t copy = (size_t)count < remaining ? (size_t)count : remaining;
+        memcpy(source->prefix + source->bytes_read, buffer, copy);
+    }
+    source->bytes_read += (size_t)count;
+    return count;
+}
+
+static uint32_t expected_page_count(const struct raster_source *source, const cups_page_header2_t *header)
+{
+    uint32_t count = 0;
+    if (source->bytes_read >= sizeof(source->prefix) && !memcmp(source->prefix, "UNIRAST", 8)) {
+        // Apple Raster puts the number of pages in its file header, even when
+        // libcups does not propagate it into the individual page headers.
+        const unsigned char *bytes = source->prefix + 8;
+        count = (uint32_t)bytes[0] << 24 | (uint32_t)bytes[1] << 16 | (uint32_t)bytes[2] << 8 | bytes[3];
+    } else if (!strncmp(header->MediaClass, "PwgRaster", sizeof(header->MediaClass))) {
+        count = header->cupsInteger[CUPS_RASTER_PWG_TotalPageCount];
+    }
+    return count == UINT32_MAX ? 0 : count;
 }
 
 static bool find_media(const cups_page_header2_t *header, int width, int length, struct m1520d_media *media)
@@ -177,9 +242,13 @@ static bool encode_page(cups_raster_t *input, const cups_page_header2_t *source,
     cups_page_header2_t full = *source;
     unsigned full_width = (unsigned)lround((double)width * x_dpi / 2540.0);
     unsigned full_height = (unsigned)lround((double)length * y_dpi / 2540.0);
-    if (source->cupsWidth > full_width || source->cupsHeight > full_height ||
+    // PWG can omit the fractional point sizes while retaining the full raster.
+    unsigned x_tolerance = (x_dpi + 71) / 72, y_tolerance = (y_dpi + 71) / 72;
+    if (source->cupsWidth > full_width + x_tolerance || source->cupsHeight > full_height + y_tolerance ||
         source->cupsBytesPerLine < (packed ? (source->cupsWidth + 7) / 8 : source->cupsWidth))
         return false;
+    if (full_width < source->cupsWidth) full_width = source->cupsWidth;
+    if (full_height < source->cupsHeight) full_height = source->cupsHeight;
 
     unsigned left = (full_width - source->cupsWidth) / 2;
     unsigned top = (full_height - source->cupsHeight) / 2;
@@ -215,8 +284,8 @@ static bool encode_page(cups_raster_t *input, const cups_page_header2_t *source,
     return ok && state->rows == state->media.raster_height;
 }
 
-static bool filter(cups_raster_t *input, FILE *buffer, const char *title, unsigned requested_copies,
-    int count, cups_option_t *parsed)
+static bool filter(cups_raster_t *input, struct raster_source *source, FILE *buffer, const char *title,
+    unsigned requested_copies, int count, cups_option_t *parsed)
 {
     unsigned char matrix[16][16];
     ordered_dither(matrix);
@@ -245,8 +314,21 @@ static bool filter(cups_raster_t *input, FILE *buffer, const char *title, unsign
         tone = (m1520d_tone_settings_t){.darkness = darkness, .density = {low, middle, high}};
     cups_page_header2_t header;
     bool ok = true;
-    unsigned pages = 0;
-    while (ok && cupsRasterReadHeader2(input, &header)) {
+    uint32_t pages = 0, expected_pages = 0;
+    while (ok) {
+        size_t before_header = source->bytes_read;
+        if (!cupsRasterReadHeader2(input, &header)) {
+            // A short final header and clean EOF can both return zero, with
+            // no error string. Check for bytes consumed trying the header.
+            ok = !source->failed && !source->has_pending_byte &&
+                source->bytes_read == before_header && !cupsRasterErrorString();
+            break;
+        }
+        if (pages == 0) expected_pages = expected_page_count(source, &header);
+        if (expected_pages && pages >= expected_pages) {
+            ok = false;
+            break;
+        }
         header.MediaType[sizeof(header.MediaType) - 1] = '\0';
         header.cupsPageSizeName[sizeof(header.cupsPageSizeName) - 1] = '\0';
         float page_width = header.cupsPageSize[0] > 0 ? header.cupsPageSize[0] : header.PageSize[0];
@@ -288,7 +370,8 @@ static bool filter(cups_raster_t *input, FILE *buffer, const char *title, unsign
         m1520d_raster_clear_page(&state);
         ++pages;
     }
-    return ok && pages > 0 && (!state.started || lhpl_end_job(write_file, buffer));
+    return ok && pages > 0 && (!expected_pages || pages == expected_pages) &&
+        (!state.started || lhpl_end_job(write_file, buffer));
 }
 
 int main(int argc, char **argv)
@@ -310,12 +393,13 @@ int main(int argc, char **argv)
     }
 
     int fd = argc == 7 ? open(argv[6], O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
-    cups_raster_t *input = fd < 0 ? NULL : cupsRasterOpen(fd, CUPS_RASTER_READ);
+    struct raster_source source = {.fd = fd};
+    cups_raster_t *input = fd < 0 ? NULL : cupsRasterOpenIO(read_raster, &source, CUPS_RASTER_READ);
     FILE *buffer = input ? tmpfile() : NULL;
     char *end;
     unsigned long copies = strtoul(argv[4], &end, 10);
     bool ok = buffer && end != argv[4] && *end == '\0' && copies > 0 && copies <= 99 &&
-        filter(input, buffer, argv[3], (unsigned)copies, count, parsed) && fseek(buffer, 0, SEEK_SET) == 0;
+        filter(input, &source, buffer, argv[3], (unsigned)copies, count, parsed) && fseek(buffer, 0, SEEK_SET) == 0;
     cupsFreeOptions(count, parsed);
     if (ok) {
         report_supplies(0.25);
