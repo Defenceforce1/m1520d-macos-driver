@@ -86,7 +86,7 @@ enum CopyError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .queue: "找不到 Lenovo M1520D (Native) 打印队列。请检查驱动安装。"
+        case .queue: "找不到 Lenovo M1520D 打印队列。请检查驱动安装。"
         case .paper: "自动双面只支持 A4 或 Letter 的普通纸和再生纸。"
         case .scan: "无法扫描原稿。请检查 USB 连接、打印机状态，并关闭正在使用扫描仪的其他窗口。"
         case .image: "无法读取已扫描的图像。"

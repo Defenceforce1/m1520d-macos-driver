@@ -11,7 +11,7 @@ target=$3
 case "$profile" in
     native)
         app=/Applications/M1520D.app
-        name='Lenovo M1520D (Native)'
+        name='Lenovo M1520D'
         queue=Lenovo_M1520D_Native
         bundle_id=io.github.m1520d.settings
         ;;

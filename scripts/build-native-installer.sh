@@ -54,10 +54,15 @@ if [ "$profile" = test ]; then
     /usr/bin/plutil -replace CFBundleIdentifier -string "$bundle_id.ica" "$module/Contents/Info.plist"
     /usr/bin/codesign --force --sign - "$module"
 fi
+device_icon='/Library/Printers/Lenovo/Icons/Lenovo CMFP.icns'
+icon_resource="$root$app/Contents/Resources/M1520D.icns"
 if $local_device_icon; then
-    install -m 644 '/Library/Printers/Lenovo/Icons/Lenovo CMFP.icns' "$root$app/Contents/Resources/M1520D.icns"
-    /usr/bin/plutil -insert CFBundleIconFile -string M1520D.icns "$info"
+    install -m 644 "$device_icon" "$icon_resource"
+else
+    # Finder resolves the optional locally installed OEM artwork.
+    ln -s "$device_icon" "$icon_resource"
 fi
+/usr/bin/plutil -insert CFBundleIconFile -string M1520D.icns "$info"
 if [ -n "$notary_profile" ]; then
     module="$root$app/Contents/PlugIns/M1520D-Scanner.app"
     for executable in "$root$app"/Contents/Helpers/* "$module/Contents/MacOS/m1520d-capture"; do

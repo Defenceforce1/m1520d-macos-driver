@@ -830,7 +830,7 @@ install)
         fi
         sleep 1
     done
-    if ! /usr/sbin/lpadmin -p "$QUEUE" -D 'Lenovo M1520D (Native)' -v "$URI" \
+    if ! /usr/sbin/lpadmin -p "$QUEUE" -D 'Lenovo M1520D' -v "$URI" \
         -m everywhere -o printer-is-shared=false -E; then
         echo 'macOS could not add the queue. Try adding the IPP address in Printers & Scanners.' >&2
         printf '%s\n' "$URI" >&2

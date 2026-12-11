@@ -129,7 +129,7 @@ private struct InstallerView: View {
 
             switch model.phase {
             case .installed:
-                Text("安装完成。打印时选 Lenovo M1520D (Native)。扫描从系统的「打印机与扫描仪」打开。")
+                Text("安装完成。打印时选 Lenovo M1520D。扫描从系统的「打印机与扫描仪」打开。")
             case .ready, .installing, .failed:
                 Text("用 USB 把 M1520D 连接到 Mac，并打开打印机电源。")
                 Toggle("开启局域网 AirPrint 打印", isOn: $model.shareAirPrint)

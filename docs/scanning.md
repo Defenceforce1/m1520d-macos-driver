@@ -1,5 +1,7 @@
 # M1520D 扫描开发记录
 
+当前安装包通过 ICA 提供系统扫描入口。以下 eSCL 服务供旧版使用；日常操作见[使用指南](usage.md)。
+
 扫描服务和 USB 采集工具以 ARM64 运行。扫描服务通过本机 Bonjour 注册
 `Lenovo M1520D Native Scanner`，并仅在 `127.0.0.1:18632` 提供 eSCL 接口。
 扫描服务把图像交给发起任务的 macOS 客户端，扫描期间在内存中保存图像。
@@ -74,3 +76,7 @@ M1520D（USB ID `17ef:56d0`）的扫描数据通过接口 0 的批量传输端�
 
 HTTP 监听器借鉴了 [brother-escl](https://github.com/grk/brother-escl)。许可证保存在
 [`licenses/brother-escl-MIT.txt`](../licenses/brother-escl-MIT.txt)。
+
+## 离线诊断
+
+运行 `make deps` 后，`make test-scan-native` 可以验证 ICA 文件交付、取消和模拟 USB 重连，无需连接打印机。实际 USB 行为及已知限制见[验收记录](0.19.6-review.md)。

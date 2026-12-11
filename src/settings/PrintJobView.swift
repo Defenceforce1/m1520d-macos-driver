@@ -116,7 +116,7 @@ struct JobPaper: Hashable {
 enum NativePrintQueue {
     private static let test = Bundle.main.bundleIdentifier == "io.github.m1520d.settings.install-test"
     static let name = test ? "Lenovo_M1520D_Install_Test" : "Lenovo_M1520D_Native"
-    static let title = test ? "Lenovo M1520D Install Test" : "Lenovo M1520D (Native)"
+    static let title = test ? "Lenovo M1520D Install Test" : "Lenovo M1520D"
 
     static func isConfigured() async throws -> Bool {
         let route = try await runSettingsCommand(URL(fileURLWithPath: "/usr/bin/lpstat"), arguments: ["-v", name])
