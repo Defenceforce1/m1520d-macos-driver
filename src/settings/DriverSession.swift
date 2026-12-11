@@ -15,6 +15,9 @@ final class DriverSession: ObservableObject {
         guard let mode = try? await command(["session-mode"]) else { return }
         managed = true
         sharesAirPrint = mode == "airprint"
+        if !sharesAirPrint, (try? await command(["system-sharing"])) == "0" {
+            status = "要使用 AirPrint，请在「系统设置 → 通用 → 共享」开启打印机共享，再打开此开关。"
+        }
     }
 
     func setAirPrint(_ enabled: Bool) async {

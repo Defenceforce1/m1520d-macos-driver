@@ -178,7 +178,7 @@ class Registration(unittest.TestCase):
 
     def test_toggle_and_upgrade(self):
         self.install()
-        self.configuration(False)
+        self.configuration(True)
         self.mode("airprint")
         self.configuration(True)
         self.install()
@@ -193,6 +193,18 @@ class Registration(unittest.TestCase):
         (self.root / "sharing").write_text("0")
         self.mode("airprint", fail=True)
         self.configuration(False)
+
+    def test_first_install_without_system_sharing(self):
+        (self.root / "sharing").write_text("0")
+        self.install()
+        self.configuration(False)
+        self.assertEqual((self.root / "sharing").read_text(), "0")
+
+    def test_first_install_discovery_failure_preserves_local_queue(self):
+        (self.root / "fail-bootstrap").touch()
+        self.install()
+        self.configuration(False)
+        self.assertTrue(self.route.exists())
 
     def test_remove_when_off(self):
         self.install()
@@ -242,7 +254,7 @@ class Registration(unittest.TestCase):
 
     def test_foreign_ownership(self):
         self.install()
-        args = self.configuration(False)
+        args = self.configuration(True)
         self.ppd.write_text("different filter")
         self.mode("airprint", fail=True)
         self.app.rename(self.root / "Trash")
@@ -254,7 +266,7 @@ class Registration(unittest.TestCase):
 
     def test_removed_queue_and_offline_scheduler(self):
         self.install()
-        args = self.configuration(False)
+        args = self.configuration(True)
         self.app.rename(self.root / "Trash")
         self.route.unlink()
         (self.root / "fail-cups").touch()
@@ -275,6 +287,7 @@ class Registration(unittest.TestCase):
 
     def test_rollback(self):
         self.install()
+        self.mode("serve")
         for before, target in ((False, "airprint"), (True, "serve")):
             original = self.plist.read_bytes()
             for failure in ("bootout", "bootstrap", "share", "ignore"):
@@ -288,11 +301,14 @@ class Registration(unittest.TestCase):
         self.assertEqual(plistlib.loads(self.plist.read_bytes()), {"Label": "foreign"})
 
     def test_failed_install_and_migration(self):
+        (self.root / "sharing").write_text("0")
         (self.root / "fail-bootstrap").touch()
         self.install(fail=True)
         self.assertFalse(self.app.exists() or self.loaded.exists() or self.plist.exists()
                          or self.link.is_symlink() or self.route.exists())
         self.install()
+        self.configuration(False)
+        (self.root / "sharing").write_text("1")
         self.mode("airprint")
         original = self.plist.read_bytes()
         (self.root / "fail-migrate").touch()

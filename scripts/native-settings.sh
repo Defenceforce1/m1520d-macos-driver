@@ -326,6 +326,11 @@ native-migrate)
     fi
     rm -f "$SESSION_MODE" "$PRINT_UUID"
     ;;
+system-sharing)
+    unset CUPS_SERVER IPP_PORT
+    settings=$(/usr/sbin/cupsctl)
+    printf '%s\n' "$settings" | sed -n 's/^_share_printers=//p'
+    ;;
 session-mode)
     [ "$QUEUE" = Lenovo_M1520D_Native ] || exit 1
     if uses_usb_queue; then

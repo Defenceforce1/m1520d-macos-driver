@@ -204,7 +204,15 @@ case "$phase" in
             fi
             # Both modes share one registration. The test profile must not
             # replace the daily queue's service or install a second one.
-            /bin/sh "$setup" session-mode "$mode"
+            if [ ! -f "$state/previous-route" ] && [ ! -e "$state/previous.plist" ] &&
+                [ ! -d "$state/previous.app" ] && [ "$(/bin/sh "$setup" system-sharing)" = 1 ]; then
+                if ! /bin/sh "$setup" session-mode airprint; then
+                    echo 'AirPrint 未能自动开启，稍后可在设置 App 中启用。' >&2
+                    /bin/sh "$setup" session-mode serve
+                fi
+            else
+                /bin/sh "$setup" session-mode "$mode"
+            fi
             registered=true
             if [ "$console_uid" -gt 0 ] && [ "$console_user" != _mbsetupuser ]; then
                 if [ ! -f "$state/previous-route" ] || [ "$(cat "$state/previous-route")" = "$legacy_route" ]; then
