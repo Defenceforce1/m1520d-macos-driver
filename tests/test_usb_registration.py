@@ -67,9 +67,16 @@ case "$cmd" in
         done ;;
     launchctl)
         case "$1" in
+            print-disabled)
+                [ "$2" = system ]
+                echo 'disabled services = {'
+                if [ -f disabled ]; then printf '    "%s" => disabled\n' "$TEST_LABEL"; fi
+                printf '    "%s.other" => disabled\n' "$TEST_LABEL"
+                echo '}' ;;
             print) [ "$2" = "system/$TEST_LABEL" ] && [ -f loaded ] || exit 1 ;;
             bootout) [ "$2" = "system/$TEST_LABEL" ]; fail_once bootout; rm loaded ;;
             bootstrap) [ "$3" = "$FAKE_ROOT/Library/LaunchDaemons/$TEST_LABEL.plist" ]
+                       [ ! -f disabled ] || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }
                        [ ! -f loaded ]; cp "$3" loaded; fail_once bootstrap ;;
             asuser) fail_once migrate ;;
             *) exit 94 ;;
@@ -235,6 +242,27 @@ class Registration(unittest.TestCase):
         (self.root / "sharing").write_text("0")
         self.mode("airprint", fail=True)
         self.configuration(False)
+
+    def test_disabled_airprint_fresh_install_and_recovery(self):
+        (self.root / "disabled").touch()
+        self.install()
+        self.assertTrue(self.route.is_file() and self.link.is_symlink() and self.app.is_dir())
+        self.assertNotIn("LaunchEvents", plistlib.loads(self.plist.read_bytes()))
+        self.assertFalse(self.loaded.exists())
+        self.assertEqual(self.mode(), "serve")
+        self.mode("airprint", fail=True)
+        # Reproduce a failed upgrade with the USB queue and scanner symlink left behind.
+        shutil.rmtree(self.app)
+        self.plist.unlink()
+        self.shared.write_text("true")
+        self.install()
+        self.assertTrue(self.app.is_dir() and self.link.resolve().is_dir())
+        self.assertEqual(self.shared.read_text().strip(), "false")
+        self.assertNotIn("launchctl bootstrap ", (self.root / "calls").read_text())
+        self.assertNotIn("launchctl enable ", (self.root / "calls").read_text())
+        (self.root / "disabled").unlink()
+        self.mode("airprint")
+        self.configuration(True)
 
     def test_first_install_without_system_sharing(self):
         (self.root / "sharing").write_text("0")

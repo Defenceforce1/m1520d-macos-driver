@@ -156,6 +156,16 @@ APPLESCRIPT
     /usr/bin/lockf -t 5 9
     uses_usb_queue
     grep -Fq ' /Applications/M1520D.app/Contents/Helpers/m1520d-cups-filter"' "/etc/cups/ppd/$QUEUE.ppd"
+    # A disabled system job can survive removal of both its plist and the App.
+    # Keep its cleanup configuration on disk without overriding the system setting.
+    overrides=$(launchctl print-disabled system)
+    want_loaded=$(printf '%s\n' "$overrides" | awk -v label="$USB_AIRPRINT_LABEL" '
+        $1 == "\"" label "\"" && $2 == "=>" && ($3 == "disabled" || $3 == "true") { disabled=1 }
+        END { print disabled ? "false" : "true" }')
+    if [ "$1" = airprint ] && ! $want_loaded; then
+        echo 'macOS 已停用 M1520D 的 AirPrint 后台项目。本机 USB 打印和扫描仍可使用；如需共享，请先在系统设置中允许该后台项目。' >&2
+        exit 3
+    fi
     case "$1" in
         serve) shared=false ;;
         airprint)
@@ -290,13 +300,15 @@ check_absent
     plutil -lint "$staging" >/dev/null
     chmod 644 "$staging"
     chown root:wheel "$staging"
-    if ! $loaded || ! cmp -s "$staging" "$USB_AIRPRINT_PLIST"; then
+    if [ "$loaded" != "$want_loaded" ] || ! cmp -s "$staging" "$USB_AIRPRINT_PLIST"; then
         if [ -f "$USB_AIRPRINT_PLIST" ]; then cp -p "$USB_AIRPRINT_PLIST" "$work/previous.plist"; fi
         if $loaded; then launchctl bootout "$USB_AIRPRINT_SERVICE"; fi
         replaced=true
         mv -f "$staging" "$USB_AIRPRINT_PLIST"
-        launchctl bootstrap system "$USB_AIRPRINT_PLIST"
-        launchctl print "$USB_AIRPRINT_SERVICE" >/dev/null
+        if $want_loaded; then
+            launchctl bootstrap system "$USB_AIRPRINT_PLIST"
+            launchctl print "$USB_AIRPRINT_SERVICE" >/dev/null
+        fi
     fi
     if [ "$shared" != "$previous_shared" ]; then
         tried_share=true

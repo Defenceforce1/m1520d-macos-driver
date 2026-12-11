@@ -265,7 +265,13 @@ case "$phase" in
                     /bin/sh "$setup" session-mode serve
                 fi
             else
-                /bin/sh "$setup" session-mode "$mode"
+                status=0
+                /bin/sh "$setup" session-mode "$mode" || status=$?
+                if [ "$mode" = airprint ] && [ "$status" = 3 ]; then
+                    /bin/sh "$setup" session-mode serve
+                elif [ "$status" != 0 ]; then
+                    exit "$status"
+                fi
             fi
             registered=true
             if [ "$console_uid" -gt 0 ] && [ "$console_user" != _mbsetupuser ]; then
