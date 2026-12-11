@@ -136,7 +136,7 @@ App 安装在固定路径 `/Applications/M1520D.app`。移动或重命名它也�
 
 安装后，在任意 App 用 **⌘P** 打开系统打印窗口，从左下角「PDF」菜单选「M1520D 本次打印」。该入口接收系统排版后的 PDF。在 M1520D 窗口确认纸张、介质、份数和双面，也可为该作业调整省粉、亮度、灰阶浓度、旋转和跳过空白页。完成后由系统的 **Lenovo M1520D (Native)** 队列打印。也可在设置窗口直接点「本次打印」并选择现有 PDF。
 
-如果新版已经安装打印队列，可用 `./scripts/setup.sh pdf-workflow-install` 单独添加 PDF 菜单入口。普通的系统「打印」按钮继续使用已保存的驱动设置。
+使用旧版 ZIP 安装队列时，可用 `./scripts/setup.sh pdf-workflow-install` 单独添加 PDF 菜单入口。普通的系统「打印」按钮继续使用已保存的驱动设置。
 
 ## 打印设置窗口
 
@@ -148,7 +148,7 @@ App 安装在固定路径 `/Applications/M1520D.app`。移动或重命名它也�
 
 从原来的系统打印面板提交文稿，并在「介质和质量」和「布局」中选择纸张、打印质量和双面。终端命令 `tone`、`pages`、`toner` 与设置窗口使用同一份配置，各分组可独立保存。[Apple 打印面板说明](https://support.apple.com/zh-cn/guide/mac-help/-mh26678/mac)
 
-从源码构建时运行 `make deps` 和 `make settings`，再打开 `build/M1520D-Settings.app`。
+从源码构建原生版时运行 `make deps` 和 `make settings-native`。生成的设置 App 位于 `build/native/M1520D.app`。
 
 ## 高质量打印
 
@@ -162,7 +162,7 @@ lp -d Lenovo_M1520D_Native -o print-quality=5 document.pdf
 
 ## 自定义纸张
 
-用新版安装包运行 `./scripts/setup.sh install` 可更新服务和 Mac 上的打印队列。已启用 AirPrint 的用户可用 `./scripts/setup.sh install --airprint` 更新并继续共享。
+原生驱动通过新版 `.pkg` 覆盖升级，沿用已有队列及共享选择。
 
 在打印对话框选择「Lenovo M1520D (Native)」，从「纸张大小」打开「管理自定大小」。输入纸张短边宽度 100–215.9 mm、长边长度 127–297 mm，四边各预留至少 4.2 mm。放入对应尺寸的纸并选择单面。macOS 队列可能按整磅值换算尺寸，存在不足 0.4 mm 的取整差异。[Apple 自定纸张大小说明](https://support.apple.com/zh-cn/guide/mac-help/mchlp15541/mac)
 
@@ -180,33 +180,33 @@ lp -d Lenovo_M1520D_Native -o MediaType=StationeryHeavyweight -o sides=one-sided
 
 ## 亮度和灰阶浓度
 
-在项目目录运行以下命令，之后从 macOS 打印面板或 AirPrint 照常提交作业。
+安装原生包后运行以下命令，之后从 macOS 打印面板或 AirPrint 照常提交作业。
 
 ```sh
-./scripts/setup.sh tone -30 0 2 0
+/Applications/M1520D.app/Contents/Resources/setup.sh tone -30 0 2 0
 ```
 
 四个数依次控制整体浓淡、浅灰浓度、中间调浓度和深灰浓度。整体浓淡范围为 −100 到 100，负值变亮，正值变暗。三段浓度各为 −3 到 3，正值加深对应的灰阶。上例让整体偏亮，同时加深中间调。
 
-设置保存于服务的 `spool/tone.conf`。后续作业会读取新值，无需重启服务。运行 `./scripts/setup.sh tone` 可查看当前设置，运行 `./scripts/setup.sh tone 0 0 0 0` 可恢复默认。曲线根据原厂驱动的灰阶输出测量拟合，保留纸白和纯黑。客户端已经转换成纯黑白的内容没有灰阶可供调节。
+设置保存为本机打印队列的默认值。后续作业会读取新值，无需重启服务。运行 `/Applications/M1520D.app/Contents/Resources/setup.sh tone` 可查看当前设置，运行 `/Applications/M1520D.app/Contents/Resources/setup.sh tone 0 0 0 0` 可恢复默认。曲线根据原厂驱动的灰阶输出测量拟合，保留纸白和纯黑。客户端已经转换成纯黑白的内容没有灰阶可供调节。
 
 ## 省粉
 
-在项目目录运行 `./scripts/setup.sh toner on`，随后用普通或高质量照常打印。`off` 可在各质量档关闭省粉，`auto` 恢复只有草稿档省粉的默认行为。运行 `./scripts/setup.sh toner` 查看当前设置。设置会保存，后续作业立即使用。
+安装原生包后运行 `/Applications/M1520D.app/Contents/Resources/setup.sh toner on`，随后用普通或高质量照常打印。`off` 可在各质量档关闭省粉，`auto` 恢复只有草稿档省粉的默认行为。运行 `/Applications/M1520D.app/Contents/Resources/setup.sh toner` 查看当前设置。设置会保存，后续作业立即使用。
 
 独立省粉模式根据原厂两档分辨率下的实心黑块样张校准栅格点覆盖率。实际碳粉消耗仍取决于文档内容和打印机本身。
 
 ## 图像旋转和跳过空白页
 
-在项目目录运行以下命令，之后从原来的打印面板提交作业。
+安装原生包后运行以下命令，之后从原来的打印面板提交作业。
 
 ```sh
-./scripts/setup.sh pages 180 on
+/Applications/M1520D.app/Contents/Resources/setup.sh pages 180 on
 ```
 
 第一个参数为 `0` 或 `180`，控制页面图像的旋转角度。第二个参数为 `off` 或 `on`，控制单面作业是否跳过空白页。双面作业保留空白页，维持正反面配对。设置会保存，无需重启打印服务。
 
-运行 `./scripts/setup.sh pages` 可查看当前设置，运行 `./scripts/setup.sh pages 0 off` 可恢复默认。
+运行 `/Applications/M1520D.app/Contents/Resources/setup.sh pages` 可查看当前设置，运行 `/Applications/M1520D.app/Contents/Resources/setup.sh pages 0 off` 可恢复默认。
 
 逐份打印由 macOS 队列按整份排列页面。使用终端时，可通过以下命令打印两份。
 

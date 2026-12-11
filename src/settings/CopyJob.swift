@@ -208,7 +208,10 @@ final class CopyJobModel: ObservableObject {
             isScanning = true
             defer { activeScan = nil; isScanning = false }
             let page = try await scan.value
-            guard !scan.isCancelled else { throw CancellationError() }
+            guard !scan.isCancelled else {
+                try? FileManager.default.removeItem(at: page.imageURL)
+                throw CancellationError()
+            }
             activeScan = nil
             isScanning = false
             guard !discardWhenFinished else { return }

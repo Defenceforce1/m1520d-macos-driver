@@ -212,12 +212,42 @@ int main(void)
         int clippedDPI = 0;
         CGImageRef clippedImage = captureImage(edgeCrop, NO, &clipped, &clippedDPI);
         assert(clippedImage && clippedDPI == 75 && clipped.width == 1 && clipped.height == 2);
-        CGImageRelease(clippedImage);
-        edgeCropExpected = NO;
         NSString *directory = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
         NSFileManager *files = NSFileManager.defaultManager;
         assert([files createDirectoryAtPath:directory withIntermediateDirectories:NO
                                   attributes:nil error:NULL]);
+        for (NSString *type in @[@"public.jpeg", @"public.png", @"public.tiff", @"com.adobe.pdf"]) {
+            NSString *path = saveImage(clippedImage, 300, @{@"document folder": directory,
+                                        @"document name": @"Encoded", @"document format": type}, &clipped);
+            assert(path);
+            NSData *encoded = [NSData dataWithContentsOfFile:path];
+            assert([files removeItemAtPath:path error:NULL]);
+            assert(encoded.length > 0);
+            if ([type isEqual:@"com.adobe.pdf"]) {
+                CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)encoded);
+                CGPDFDocumentRef pdf = CGPDFDocumentCreateWithProvider(provider);
+                assert(pdf && CGPDFDocumentGetNumberOfPages(pdf) == 1);
+                CGRect box = CGPDFPageGetBoxRect(CGPDFDocumentGetPage(pdf, 1), kCGPDFMediaBox);
+                assert(fabs(box.size.width - CGImageGetWidth(clippedImage)*72.0/300) < 0.01);
+                CGPDFDocumentRelease(pdf);
+                CGDataProviderRelease(provider);
+            } else {
+                CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)encoded, NULL);
+                assert(source && [(__bridge NSString *)CGImageSourceGetType(source) isEqual:type]);
+                CGImageRef decoded = CGImageSourceCreateImageAtIndex(source, 0, NULL);
+                assert(decoded && CGImageGetWidth(decoded) == CGImageGetWidth(clippedImage) &&
+                       CGImageGetHeight(decoded) == CGImageGetHeight(clippedImage));
+                NSDictionary *metadata = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
+                assert(fabs([metadata[(__bridge NSString *)kCGImagePropertyDPIWidth] doubleValue] - 300) < 1);
+                if ([type isEqual:@"public.tiff"])
+                    assert([metadata[(__bridge NSString *)kCGImagePropertyTIFFDictionary]
+                                    [(__bridge NSString *)kCGImagePropertyTIFFCompression] intValue] == 5);
+                CGImageRelease(decoded);
+                CFRelease(source);
+            }
+        }
+        CGImageRelease(clippedImage);
+        edgeCropExpected = NO;
         scanDirectory = directory;
         NSMutableDictionary *settings = [@{@"document folder": directory, @"document name": @"Scan",
                                           @"document format": @"public.jpeg"} mutableCopy];

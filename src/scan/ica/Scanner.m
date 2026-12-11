@@ -610,6 +610,9 @@ static NSString *saveImage(CGImageRef image, int dpi, NSDictionary *settings, st
                                     (__bridge NSString *)kCGImagePropertyDPIHeight: @(dpi)} mutableCopy];
         if ([format isEqualToString:@"public.jpeg"])
             metadata[(__bridge NSString *)kCGImageDestinationLossyCompressionQuality] = @0.9;
+        if ([format isEqualToString:@"public.tiff"])
+            metadata[(__bridge NSString *)kCGImagePropertyTIFFDictionary] =
+                @{(__bridge NSString *)kCGImagePropertyTIFFCompression: @5}; // LZW
         CGImageDestinationAddImage(writer, image, (__bridge CFDictionaryRef)metadata);
         BOOL ok = CGImageDestinationFinalize(writer);
         CFRelease(writer);

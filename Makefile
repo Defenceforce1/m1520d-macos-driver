@@ -38,8 +38,9 @@ build/m1520d-cups-filter: src/cups-filter.c src/printer-status.c src/printer-sta
 	$(CC) $(CFLAGS) -I'$(PAPPL)' -Ivendor/jbig $(filter %.c,$^) -lcups $(HELPER_LDFLAGS) -o $@
 
 .PHONY: test-cups-duplex
-test-cups-duplex: build/test-cups-duplex
+test-cups-duplex: build/test-cups-duplex build/test-ipp-raster build/m1520d-cups-filter
 	./build/test-cups-duplex
+	python3 tests/test_raster_accounting.py
 
 build/test-cups-duplex: tests/test_cups_duplex.c src/cups-filter.c src/printer-status.c src/printer-status.h $(ENCODER) $(ENCODER_HEADERS) $(PAPPL)/pappl/libpappl.a
 	mkdir -p build

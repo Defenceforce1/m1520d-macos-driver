@@ -391,7 +391,8 @@ static unsigned raster_copies(const struct raster_source *source, const cups_pag
 }
 
 static bool filter(cups_raster_t *input, struct raster_source *source, FILE *buffer, const char *title,
-    unsigned requested_copies, int count, cups_option_t *parsed, bool *duplex_conflict)
+    unsigned requested_copies, int count, cups_option_t *parsed, bool *duplex_conflict,
+    unsigned *sheets_per_copy, unsigned *device_copies)
 {
     bool request_duplex = duplex_requested(count, parsed);
     unsigned char matrix[16][16];
@@ -449,7 +450,7 @@ static bool filter(cups_raster_t *input, struct raster_source *source, FILE *buf
     cups_page_header2_t header;
     bool ok = true;
     uint32_t pages = 0, expected_pages = 0;
-    unsigned job_copies = 0;
+    unsigned job_copies = 0, emitted = 0;
     while (ok) {
         size_t before_header = source->bytes_read;
         if (!cupsRasterReadHeader2(input, &header)) {
@@ -510,10 +511,13 @@ static bool filter(cups_raster_t *input, struct raster_source *source, FILE *buf
                 m1520d_raster_rotate(&state);
             if (ok)
                 ok = lhpl_print_page(write_file, buffer, &state.media, state.x_dpi, state.paper_type, state.bitmap);
+            if (ok) ++emitted;
         }
         m1520d_raster_clear_page(&state);
         ++pages;
     }
+    *device_copies = job_copies;
+    *sheets_per_copy = state.duplex ? emitted / 2 + emitted % 2 : emitted;
     return ok && pages > 0 && (!expected_pages || pages == expected_pages) &&
         (!state.started || lhpl_end_job(write_file, buffer));
 }
@@ -556,8 +560,9 @@ int main(int argc, char **argv)
     char *end;
     unsigned long copies = strtoul(argv[4], &end, 10);
     bool duplex_conflict = false;
+    unsigned sheets_per_copy = 0, device_copies = 0;
     bool ok = buffer && end != argv[4] && *end == '\0' && copies > 0 && copies <= 99 &&
-        filter(input, &source, buffer, argv[3], (unsigned)copies, count, parsed, &duplex_conflict) &&
+        filter(input, &source, buffer, argv[3], (unsigned)copies, count, parsed, &duplex_conflict, &sheets_per_copy, &device_copies) &&
         fseek(buffer, 0, SEEK_SET) == 0;
     cupsFreeOptions(count, parsed);
     if (ok) {
@@ -567,6 +572,13 @@ int main(int argc, char **argv)
         while ((count = fread(bytes, 1, sizeof(bytes), buffer)) != 0 && ok)
             ok = write_file(stdout, bytes, count);
         ok = ok && !ferror(buffer) && fflush(stdout) == 0;
+    }
+    // Direct raster submissions have no upstream document renderer to account
+    // for sheets. Report only after successful delivery to the backend.
+    if (ok && content_type && (!strcmp(content_type, "image/urf") ||
+                              !strcmp(content_type, "image/pwg-raster"))) {
+        for (unsigned sheet = 0; sheet < sheets_per_copy; ++sheet)
+            fprintf(stderr, "PAGE: %u %u\n", sheet + 1, device_copies);
     }
     if (!ok)
         fputs(duplex_conflict ? duplex_error : "ERROR: Unsupported or interrupted M1520D raster job.\n", stderr);
