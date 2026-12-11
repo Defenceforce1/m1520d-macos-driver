@@ -35,6 +35,10 @@ int main(void)
     check("Duplex=DuplexTumble media-col={media-size={x-dimension=21000a y-dimension=29700}}", false);
     check("Duplex=DuplexTumble media-col={media-size={x-dimension=21000 y-dimension=29700}", false);
     check("Duplex=DuplexTumble media-col=invalid", false);
+    check("Duplex=DuplexTumble media=Main,A4", true);
+    check("Duplex=DuplexTumble media=stationery-recycled,Letter,Tray1", true);
+    check("Duplex=DuplexTumble media=A4,Letter", false);
+    check("Duplex=DuplexTumble media=Main,", false);
     cups_page_header2_t header = {0};
     assert(duplex_raster_supported(&header, 20990, 29704));
     strcpy(header.cupsPageSizeName, "A4");

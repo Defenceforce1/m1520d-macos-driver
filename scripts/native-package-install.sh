@@ -34,7 +34,7 @@ registration=/Library/LaunchDaemons/io.github.m1520d.cups.airprint.plist
 service=system/io.github.m1520d.cups.airprint
 
 discover_usb() {
-    lpinfo --include-schemes usb -v | sed -n 's|^direct \(usb://Lenovo/M1520D?serial=[A-Za-z0-9][A-Za-z0-9]*\)$|\1|p'
+    lpinfo --include-schemes usb -v | sed -n 's|^direct \(usb://Lenovo/M1520D?serial=[A-Za-z0-9][A-Za-z0-9._~-]*\)$|\1|p'
 }
 
 fail() {
@@ -67,6 +67,8 @@ case "$phase" in
                     grep -Fq "$filter" "$ppd" || fail '同名打印队列已被其他驱动使用。'
                     original_route=$usb
                     ;;
+                *"usb://Lenovo/M1520D?serial="*)
+                    fail '同名队列已绑定到其他设备。若要更换机器，请先处理该队列的待打印作业，再移除旧队列并重新安装。' ;;
                 *) fail '同名打印队列已被其他驱动使用。' ;;
             esac
             jobs=$(lpstat -W not-completed -o "$queue") || fail '无法读取打印队列的作业状态。'
@@ -107,6 +109,7 @@ case "$phase" in
         registered=false
         rollback() {
             result=$?
+            set +e
             [ "$result" -ne 0 ] || { rm -f "$marker"; return 0; }
             if $registered; then
                 launchctl bootout "$service" 2>/dev/null || true
@@ -129,8 +132,21 @@ case "$phase" in
                 [ "$(readlink "$scanner_link")" = "$module" ]; then rm -f "$scanner_link"; fi
             if [ -d "$app" ] && [ ! -L "$app" ] &&
                 [ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" 2>/dev/null)" = "$bundle_id" ]; then
-                rm -rf "$app"
-                if [ -d "$state/previous.app" ]; then /usr/bin/ditto "$state/previous.app" "$app"; fi
+                if [ -d "$state/previous.app" ]; then
+                    # Stage on the Applications volume before moving the installed app.
+                    restore=$(mktemp -d "$(dirname "$app")/.m1520d-restore.XXXXXXXX")
+                    if [ -n "$restore" ] && /usr/bin/ditto "$state/previous.app" "$restore/previous.app" &&
+                        mv "$app" "$restore/new.app"; then
+                        if mv "$restore/previous.app" "$app"; then
+                            rm -rf "$restore"
+                        else
+                            mv "$restore/new.app" "$app"
+                            echo "回滚未完成，原程序备份位于 $restore/previous.app" >&2
+                        fi
+                    fi
+                else
+                    rm -rf "$app"
+                fi
             fi
             rm -f "$marker"
         }
@@ -191,6 +207,25 @@ case "$phase" in
             /bin/sh "$setup" session-mode "$mode"
             registered=true
             if [ "$console_uid" -gt 0 ] && [ "$console_user" != _mbsetupuser ]; then
+                if [ ! -f "$state/previous-route" ] || [ "$(cat "$state/previous-route")" = "$legacy_route" ]; then
+                    set -f
+                    for group in tone pages toner; do
+                        if ! values=$(sudo -H -u "$console_user" /bin/sh "$setup" legacy-defaults "$group"); then
+                            echo "无法读取旧设置，沿用队列默认值：$group" >&2
+                            continue
+                        fi
+                        [ -n "$values" ] || continue
+                        set -- $values
+                        case "$group:$#" in tone:4|pages:2|toner:1) ;; *) continue ;; esac
+                        status=0
+                        /bin/sh "$setup" "$group" "$@" || status=$?
+                        case "$status" in
+                            0) ;;
+                            2) echo "跳过无效的旧设置：$group" >&2 ;;
+                            *) fail "未能迁移打印设置：$group" ;;
+                        esac
+                    done
+                fi
                 launchctl asuser "$console_uid" sudo -H -u "$console_user" /bin/sh \
                     "$setup" native-migrate
             fi

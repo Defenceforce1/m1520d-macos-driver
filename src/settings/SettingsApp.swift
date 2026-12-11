@@ -144,7 +144,7 @@ final class PrintSettingsModel: ObservableObject {
 struct PrintSettingsView: View {
     @StateObject private var model: PrintSettingsModel
     @Environment(\.openWindow) private var openWindow
-    @AppStorage(ScanPreferences.whitePaperKey) private var whitePaperCorrection = false
+    @AppStorage(ScanPreferences.whitePaperKey) private var whitePaperCorrection = ScanPreferences.defaultWhitePaperCorrection
     let deviceInfoBinary: URL
     let driverSession: DriverSession?
 

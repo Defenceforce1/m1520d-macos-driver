@@ -11,7 +11,7 @@
 #import <unistd.h>
 #include "../CaptureResult.h"
 
-extern CFDataRef M1520DICACopyImage(int32_t dpi, int32_t pixelType, int32_t threshold,
+extern CGImageRef M1520DICACopyImage(int32_t dpi, int32_t pixelType, int32_t threshold,
                                    int32_t x, int32_t y, int32_t width, int32_t height,
                                    int32_t (*check)(void *), int32_t (*reportRows)(void *, int32_t),
                                    void *context, int32_t *failureCode);
@@ -55,13 +55,17 @@ static ICAError sendScanNotification(ICAObject object, CFStringRef kind, NSStrin
 
 static M1520DScanner *scannerForInfo(const ScannerObjectInfo *info)
 {
-    return info ? (__bridge M1520DScanner *)(void *)info->privateData : nil;
+    @synchronized (M1520DScanner.class) {
+        return info ? (__bridge M1520DScanner *)(void *)info->privateData : nil;
+    }
 }
 
 static BOOL isCurrentRegistration(M1520DScanner *scanner)
 {
-    return !scanner.registrationToken ||
-        [scanner.registrationToken isEqual:[NSData dataWithContentsOfURL:scanner.registrationURL]];
+    @synchronized (scanner) {
+        return !scanner.registrationToken ||
+            [scanner.registrationToken isEqual:[NSData dataWithContentsOfURL:scanner.registrationURL]];
+    }
 }
 
 static ICAError openUSB(UInt32 location, ScannerObjectInfo *info)
@@ -73,7 +77,9 @@ static ICAError openUSB(UInt32 location, ScannerObjectInfo *info)
     NSURL *directory = NSFileManager.defaultManager.temporaryDirectory;
     NSString *name = [NSString stringWithFormat:@"io.github.m1520d.ica-%08x.registration", location];
     scanner.registrationURL = [directory URLByAppendingPathComponent:name];
-    info->privateData = (__bridge_retained void *)scanner;
+    @synchronized (M1520DScanner.class) {
+        info->privateData = (__bridge_retained void *)scanner;
+    }
     info->uniqueID = location;
     info->icaObjectInfo.objectType = kICADevice;
     info->icaObjectInfo.objectSubtype = kICADeviceScanner;
@@ -90,15 +96,19 @@ static ICAError openUSBWithPath(UInt32 location, io_string_t path, ScannerObject
 
 static ICAError closeUSB(ScannerObjectInfo *info)
 {
-    if (info && info->privateData) {
-        M1520DScanner *scanner = scannerForInfo(info);
+    M1520DScanner *scanner = nil;
+    @synchronized (M1520DScanner.class) {
+        if (info) {
+            scanner = (__bridge_transfer M1520DScanner *)(void *)info->privateData;
+            info->privateData = NULL;
+        }
+    }
+    if (scanner) {
         @synchronized (scanner) {
             scanner.disconnected = YES;
             scanner.sessionOpen = NO;
             scanner.settings = nil;
         }
-        CFRelease(info->privateData);
-        info->privateData = NULL;
     }
     return noErr;
 }
@@ -240,17 +250,10 @@ static CGImageRef captureImage(NSDictionary *settings, BOOL overview, struct Cap
     } else {
         progress->stride = progress->width * (pixelType == 2 ? (overview ? 3u : 4u) : 1u);
     }
-    CFDataRef data = M1520DICACopyImage(dpi, pixelType, threshold, x, y, width, height, checkCapture,
+    CGImageRef image = M1520DICACopyImage(dpi, pixelType, threshold, x, y, width, height, checkCapture,
         progress->reportsFileRows ? reportCapturedRows : NULL, progress, &progress->captureFailure);
-    if (!data && progress->captureFailure == CAPTURE_CANCELLED && progress->error == noErr)
+    if (!image && progress->captureFailure == CAPTURE_CANCELLED && progress->error == noErr)
         progress->error = userCanceledErr;
-    if (!data)
-        return NULL;
-    CGImageSourceRef source = CGImageSourceCreateWithData(data, NULL);
-    CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
-    if (source)
-        CFRelease(source);
-    CFRelease(data);
     *outputDPI = dpi;
     return image;
 }
@@ -568,7 +571,7 @@ static NSString *saveImage(CGImageRef image, int dpi, NSDictionary *settings, st
     if (![folder isKindOfClass:NSString.class] || ![folder isAbsolutePath])
         return nil;
     NSString *filename = settings[@"document name"];
-    if (![filename isKindOfClass:NSString.class] || !filename.length || ![filename.lastPathComponent isEqualToString:filename] ||
+    if (![filename isKindOfClass:NSString.class] || !filename.length || filename.isAbsolutePath || ![filename.lastPathComponent isEqualToString:filename] ||
         [filename isEqualToString:@"."] || [filename isEqualToString:@".."])
         filename = @"M1520D Scan";
 
@@ -603,8 +606,10 @@ static NSString *saveImage(CGImageRef image, int dpi, NSDictionary *settings, st
             (__bridge CFStringRef)format, 1, NULL);
         if (!writer)
             return nil;
-        NSDictionary *metadata = @{(__bridge NSString *)kCGImagePropertyDPIWidth: @(dpi),
-                                    (__bridge NSString *)kCGImagePropertyDPIHeight: @(dpi)};
+        NSMutableDictionary *metadata = [@{(__bridge NSString *)kCGImagePropertyDPIWidth: @(dpi),
+                                    (__bridge NSString *)kCGImagePropertyDPIHeight: @(dpi)} mutableCopy];
+        if ([format isEqualToString:@"public.jpeg"])
+            metadata[(__bridge NSString *)kCGImageDestinationLossyCompressionQuality] = @0.9;
         CGImageDestinationAddImage(writer, image, (__bridge CFDictionaryRef)metadata);
         BOOL ok = CGImageDestinationFinalize(writer);
         CFRelease(writer);

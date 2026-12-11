@@ -23,13 +23,14 @@ fail_once() {
     if [ -e "fail-$1" ]; then rm "fail-$1"; exit 9; fi
 }
 case "$cmd" in
-    id) echo 0 ;;
+    id) echo "${FAKE_UID:-0}" ;;
     stat) if [ "$2" = '%Su' ]; then echo test; else echo 501; fi ;;
     codesign|cupstestppd|chown|lp) : ;;
     lpinfo) echo "direct $TEST_USB" ;;
     lpoptions) echo "printer-is-shared=$(cat shared)" ;;
     cupsctl) echo "_share_printers=$(cat sharing)" ;;
-    ipptool) echo 'printer-uuid (uri) = urn:uuid:00000000-0000-0000-0000-000000000001' ;;
+    ipptool) if [ -f attributes ]; then cat attributes; fi
+             echo 'printer-uuid (uri) = urn:uuid:00000000-0000-0000-0000-000000000001' ;;
     lpstat)
         case "$1" in
             -v) if [ "$#" = 1 ]; then fail_once cups; exit 0; fi
@@ -37,7 +38,13 @@ case "$cmd" in
             -W) fail_once jobs; cat jobs ;;
             *) exit 91 ;;
         esac ;;
+    osascript)
+        [ "$1" = - ] && [ "$2" = "$TEST_QUEUE" ]
+        shift
+        cat >/dev/null
+        FAKE_UID=0 "$FAKE_ROOT/bin/lpadmin" -p "$@" ;;
     lpadmin)
+        [ "${FAKE_UID:-0}" = 0 ] || exit 1
         q=$2
         case "$1" in
             -x) rm -f "route-$q" "etc/cups/ppd/$q.ppd"; exit 0 ;;
@@ -49,7 +56,8 @@ case "$cmd" in
                 -P) cp "$2" "etc/cups/ppd/$q.ppd"; shift 2 ;;
                 -v) echo "$2" > "route-$q"; shift 2 ;;
                 -o) if [ -e fail-ignore ]; then rm fail-ignore; exit 0; fi
-                    echo "${2#*=}" > shared; fail_once share; shift 2 ;;
+                    case "$2" in printer-is-shared=*) echo "${2#*=}" > shared; fail_once share ;; esac
+                    shift 2 ;;
                 -D) shift 2 ;;
                 -E) shift ;;
                 *) exit 93 ;;
@@ -64,7 +72,11 @@ case "$cmd" in
             asuser) fail_once migrate ;;
             *) exit 94 ;;
         esac ;;
-    sudo) cat legacy ;;
+    sudo) case "$*" in
+              *legacy-defaults*) for group do :; done
+                  if [ -f "legacy-$group" ]; then cat "legacy-$group"; fi ;;
+              *) cat legacy ;;
+          esac ;;
     *) echo "Unexpected command $cmd" >&2; exit 95 ;;
 esac
 '''
@@ -98,7 +110,7 @@ class Registration(unittest.TestCase):
             path.write_text(STUB)
             path.chmod(0o700)
         self.env = dict(PATH=str(self.bin), HOME=str(self.root), FAKE_ROOT=str(self.root),
-                        TEST_USB=USB, TEST_LABEL=LABEL)
+                        TEST_USB=USB, TEST_LABEL=LABEL, TEST_QUEUE=QUEUE)
         for name, value in (("sharing", "1"), ("shared", "false"), ("jobs", ""), ("legacy", "")):
             (self.root / name).write_text(value)
         self.installer = self.root / "register"
@@ -203,6 +215,30 @@ class Registration(unittest.TestCase):
         (self.root / "jobs").write_text("")
         self.execute(*args)
         self.assertFalse(self.route.exists() or self.link.is_symlink() or self.plist.exists() or self.loaded.exists())
+
+    def test_validated_legacy_defaults_and_shared_reads(self):
+        (self.root / "legacy-tone").write_text("42 -1 0 2")
+        (self.root / "legacy-pages").write_text("* on")
+        (self.root / "legacy-toner").write_text("off")
+        self.install()
+        calls = (self.root / "calls").read_text()
+        self.assertIn("-o m1520d-tone-default=42:-1:0:2", calls)
+        self.assertIn("-o m1520d-toner-default=off", calls)
+        self.assertNotIn("-o m1520d-rotation-default=", calls)
+        (self.root / "attributes").write_text(
+            "    m1520d-tone-default (nameWithoutLanguage) = 42:-1:0:2\n"
+            "    m1520d-skip-blank-default (nameWithoutLanguage) = on\n")
+        self.assertEqual(self.execute("/bin/sh", self.setup, "tone"), "42 -1 0 2")
+        self.assertEqual(self.execute("/bin/sh", self.setup, "pages"), "0 on")
+
+    def test_standard_user_settings_authorization(self):
+        self.install()
+        self.env["FAKE_UID"] = "501"
+        self.execute("/bin/sh", self.setup, "pages", "180", "on")
+        calls = (self.root / "calls").read_text()
+        self.assertIn("osascript - " + QUEUE + " -o m1520d-rotation-default=180 -o m1520d-skip-blank-default=on", calls)
+        self.execute("/bin/sh", self.setup, "pages", "90", "on", fail=True)
+        self.assertEqual((self.root / "calls").read_text().count("osascript - "), 1)
 
     def test_foreign_ownership(self):
         self.install()

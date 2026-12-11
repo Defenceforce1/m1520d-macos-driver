@@ -173,6 +173,7 @@ final class CopyJobModel: ObservableObject {
 
     private let binary: URL
     private var workspace: TemporaryWorkspace?
+    @Published private(set) var isScanning = false
     private var activeScan: Task<ScanPage, Error>?
     private var discardWhenFinished = false
 
@@ -204,8 +205,12 @@ final class CopyJobModel: ObservableObject {
                 try ScanPage(region: region, binary: binary, directory: workspace.directory)
             }
             activeScan = scan
-            defer { activeScan = nil }
+            isScanning = true
+            defer { activeScan = nil; isScanning = false }
             let page = try await scan.value
+            guard !scan.isCancelled else { throw CancellationError() }
+            activeScan = nil
+            isScanning = false
             guard !discardWhenFinished else { return }
             pages.append(page)
             if settings.kind == .standard {
@@ -221,6 +226,8 @@ final class CopyJobModel: ObservableObject {
             } else {
                 status = ""
             }
+        } catch is CancellationError {
+            status = "已取消扫描"
         } catch {
             if (error as NSError).domain == "M1520D USB capture" {
                 fail(CopyError.scan.localizedDescription)
@@ -245,6 +252,13 @@ final class CopyJobModel: ObservableObject {
         sheetPreview = nil
         status = ""
         hasError = false
+    }
+
+    func cancelScan() {
+        guard isScanning else { return }
+        isScanning = false
+        status = "正在结束扫描…"
+        activeScan?.cancel()
     }
 
     func windowClosed() {

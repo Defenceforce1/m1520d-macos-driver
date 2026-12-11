@@ -117,6 +117,16 @@ static bool stop_requested(void)
     return canceled != 0;
 }
 
+// A closed cancellation pipe can wake waits before acquisition. Once the
+// platen is moving, release retries must retain their device timing.
+static unsigned wait_before_capture(unsigned seconds)
+{
+    if (cancel_fd < 0) return sleep(seconds);
+    struct pollfd item = {.fd = cancel_fd, .events = POLLIN};
+    int ready = poll(&item, 1, (int)seconds * 1000);
+    return ready != 0;
+}
+
 static void put_le(unsigned char *bytes, uint32_t value, unsigned count)
 {
     for (unsigned index = 0; index < count; ++index)
@@ -263,7 +273,7 @@ static enum CaptureResult check_locked_session(libusb_device_handle *usb, bool r
     unsigned consecutive = 0;
     enum CaptureResult last = CAPTURE_UNSETTLED;
     for (unsigned attempt = 0; attempt < RECOVERY_POLLS && !stop_requested(); ++attempt) {
-        if (attempt && sleep(1)) return stop_requested() ? CAPTURE_CANCELLED : CAPTURE_UNSETTLED;
+        if (attempt && wait_before_capture(1)) return stop_requested() ? CAPTURE_CANCELLED : CAPTURE_UNSETTLED;
         if (stop_requested()) return CAPTURE_CANCELLED;
         last = check_home_status(usb, after_fault);
         if (stop_requested()) return CAPTURE_CANCELLED;
@@ -318,7 +328,7 @@ static enum PageResult read_page(libusb_device_handle *usb, const struct ScanFor
     unsigned char header[8];
     size_t received = 0;
     size_t stride = (size_t)format->capture_width * channels;
-    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC) + UINT64_C(90000000000);
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC) + UINT64_C(240000000000);
     uint64_t next_progress = 0;
     while (clock_gettime_nsec_np(CLOCK_MONOTONIC) <= deadline) {
         // Let the platen finish its normal movement after client cancellation.
@@ -375,7 +385,7 @@ static enum CaptureResult capture_page(libusb_device_handle *usb, const struct S
         // Wait using control reads only, without spending a scanner lock attempt.
         for (unsigned elapsed = 0; before == CAPTURE_BUSY && recovering &&
              elapsed < RETURN_WAIT_SECONDS; ++elapsed) {
-            sleep(1);
+            wait_before_capture(1);
             if (stop_requested()) return CAPTURE_CANCELLED;
             before = check_home_status(usb, after_fault);
         }
@@ -444,7 +454,7 @@ static enum CaptureResult capture_page(libusb_device_handle *usb, const struct S
             if (stop_requested()) return CAPTURE_CANCELLED;
             return state == SCANNER_WARMING_UP ? CAPTURE_WARMING_UP : CAPTURE_UNSETTLED;
         }
-        if (attempt + 1 < LOCK_ATTEMPTS && !stop_requested()) sleep(delay);
+        if (attempt + 1 < LOCK_ATTEMPTS && !stop_requested()) wait_before_capture(delay);
     }
     if (!stop_requested()) scan_error("The scanner did not become ready: %s.", status_message(state));
     return canceled ? CAPTURE_CANCELLED : capture_failure(state);
@@ -535,6 +545,7 @@ static bool write_image(const unsigned char *source, const struct ScanFormat *fo
     size_t stride = (size_t)format->capture_width * channels;
     size_t row_size = (size_t)format->output_width * channels;
     unsigned char scaled[1700 * 3]; // The widest resized row is the 200 dpi RGB row.
+    if (format->source_step != format->output_step && row_size > sizeof(scaled)) return false;
     for (unsigned y = 0; y < format->output_height; ++y) {
         if (stop_requested()) return false;
         const unsigned char *row = source + y * stride;

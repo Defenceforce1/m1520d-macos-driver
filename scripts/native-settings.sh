@@ -257,30 +257,63 @@ uses_usb_queue() {
 }
 
 update_usb_queue_defaults() {
-    if uses_usb_queue; then /usr/sbin/lpadmin -p "$QUEUE" "$@"; fi
+    unset CUPS_SERVER IPP_PORT
+    uses_usb_queue || { echo '找不到本机 M1520D USB 队列。' >&2; return 1; }
+    if /usr/sbin/lpadmin -p "$QUEUE" "$@"; then return; fi
+    [ "$UID_NUMBER" != 0 ] || return 1
+    /usr/bin/osascript - "$QUEUE" "$@" <<'APPLESCRIPT'
+on run argv
+    set cmd to "/usr/sbin/lpadmin -p"
+    repeat with arg in argv
+        set cmd to cmd & " " & quoted form of (contents of arg)
+    end repeat
+    do shell script cmd with administrator privileges
+end run
+APPLESCRIPT
 }
 
-save_print_settings() {
-    target=$1
-    shift
-    umask 077
-    mkdir -p "$SPOOL"
-    tmp_settings=$(mktemp "$target.XXXXXX")
-    trap 'rm -f "$tmp_settings"' EXIT HUP INT TERM
-    printf '%s\n' "$*" > "$tmp_settings"
-    mv -f "$tmp_settings" "$target"
+read_queue_setting() {
+    attributes=$(LC_ALL=C /usr/bin/ipptool -tv -T 3 "ipp://localhost/printers/$QUEUE" /dev/stdin <<'IPP'
+{
+    OPERATION Get-Printer-Attributes
+    GROUP operation-attributes-tag
+    ATTR charset attributes-charset utf-8
+    ATTR language attributes-natural-language en
+    ATTR uri printer-uri $uri
+    ATTR keyword requested-attributes m1520d-tone-default,m1520d-rotation-default,m1520d-skip-blank-default,m1520d-toner-default
+    STATUS successful-ok
+}
+IPP
+    ) ||
+        { echo '无法读取打印队列的默认值。' >&2; return 1; }
+    get_value() {
+        printf '%s\n' "$attributes" | awk -v key="m1520d-$1-default" -v fallback="$2" '
+            $1 == key && $3 == "=" { print $4; found=1; exit }
+            END { if (!found) print fallback }'
+    }
+    case "$1" in
+        tone) get_value tone 0:0:0:0 | tr ':' ' ' ;;
+        pages) printf '%s %s\n' "$(get_value rotation 0)" "$(get_value skip-blank off)" ;;
+        toner) get_value toner auto ;;
+    esac
 }
 
 case "${1:-install}" in
+legacy-defaults)
+    # Installer reads these as the console user. Only validated values may be
+    # applied by the privileged caller.
+    case "$2" in
+        tone) file=$TONE ;;
+        pages) file=$PAGES ;;
+        toner) file=$TONER_SAVE ;;
+        *) exit 2 ;;
+    esac
+    if [ -f "$file" ]; then head -c 128 "$file"; fi
+    ;;
 native-migrate)
     uses_usb_queue
     native_app=$(dirname "$ROOT")
     [ "$native_app" = /Applications/M1520D.app ]
-    set -- $(/bin/sh "$0" tone)
-    /bin/sh "$0" tone "$@"
-    set -- $(/bin/sh "$0" pages)
-    /bin/sh "$0" pages "$@"
-    /bin/sh "$0" toner "$(/bin/sh "$0" toner)"
     install_pdf_app_link "$native_app"
     if ! stop_login_services; then
         for label in "$LABEL" "$SCAN_LABEL"; do
@@ -315,7 +348,7 @@ session-mode)
     ;;
 tone)
     if [ "$#" -eq 1 ]; then
-        if [ -f "$TONE" ]; then cat "$TONE"; else printf '0 0 0 0\n'; fi
+        read_queue_setting "$1"
         exit 0
     fi
     if [ "$#" -ne 5 ]; then
@@ -333,12 +366,11 @@ tone)
         esac
     done
     update_usb_queue_defaults -o "m1520d-tone-default=$2:$3:$4:$5"
-    save_print_settings "$TONE" "$2" "$3" "$4" "$5"
     echo 'Tone settings saved for new print jobs.'
     ;;
 pages)
     if [ "$#" -eq 1 ]; then
-        if [ -f "$PAGES" ]; then cat "$PAGES"; else printf '0 off\n'; fi
+        read_queue_setting "$1"
         exit 0
     fi
     if [ "$#" -ne 3 ]; then
@@ -354,12 +386,11 @@ pages)
         *) echo 'Skip blank pages must be off or on.' >&2; exit 2 ;;
     esac
     update_usb_queue_defaults -o "m1520d-rotation-default=$2" -o "m1520d-skip-blank-default=$3"
-    save_print_settings "$PAGES" "$2" "$3"
     echo 'Page settings saved for new print jobs.'
     ;;
 toner)
     if [ "$#" -eq 1 ]; then
-        if [ -f "$TONER_SAVE" ]; then cat "$TONER_SAVE"; else printf 'auto\n'; fi
+        read_queue_setting "$1"
         exit 0
     fi
     if [ "$#" -ne 2 ]; then
@@ -371,7 +402,6 @@ toner)
         *) echo 'Toner saving must be auto, on, or off.' >&2; exit 2 ;;
     esac
     update_usb_queue_defaults -o "m1520d-toner-default=$2"
-    save_print_settings "$TONER_SAVE" "$2"
     echo 'Toner saving mode saved for new print jobs.'
     ;;
 *) exit 2 ;;

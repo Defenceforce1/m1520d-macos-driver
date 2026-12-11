@@ -259,6 +259,7 @@ static bool duplex_collection(const char *value)
 static bool duplex_media_list(const char *media)
 {
     // The CUPS media shorthand combines size, paper source and stock in one option.
+    bool have_size = false, have_tray = false, have_stock = false;
     for (unsigned field = 0; ; ++field) {
         char name[256];
         size_t length = strcspn(media, ",");
@@ -267,10 +268,12 @@ static bool duplex_media_list(const char *media)
         memcpy(name, media, length);
         name[length] = '\0';
         bool tray = !strcasecmp(name, "Main") || !strcasecmp(name, "Tray1") || !strcasecmp(name, "tray-1");
-        if (field == 0 ? !duplex_size(name) : (!tray && !duplex_stock(name)))
-            return false;
+        if (duplex_size(name) && !have_size) have_size = true;
+        else if (tray && !have_tray) have_tray = true;
+        else if (*name && duplex_stock(name) && !have_stock) have_stock = true;
+        else return false;
         if (!media[length])
-            return true;
+            return have_size;
         media += length + 1;
     }
 }
@@ -399,6 +402,33 @@ static bool filter(cups_raster_t *input, struct raster_source *source, FILE *buf
     const char *stock = cupsGetOption("MediaType", count, parsed);
     if (!stock)
         stock = cupsGetOption("media-type", count, parsed);
+    m1520d_paper_type_t requested_stock = stock ? paper_type(stock) : 0;
+    bool stock_specified = stock != NULL;
+    if (!stock) {
+        cups_option_t *members = NULL;
+        const char *collection = cupsGetOption("media-col", count, parsed);
+        if (collection) {
+            int fields = collection_members(collection, &members);
+            const char *type = cupsGetOption("media-type", fields, members);
+            if (type) {
+                stock_specified = true;
+                requested_stock = paper_type(type);
+            }
+            cupsFreeOptions(fields, members);
+        }
+        const char *media = cupsGetOption("media", count, parsed);
+        while (!stock_specified && media && *media) {
+            char token[256];
+            size_t n = strcspn(media, ",");
+            if (n && n < sizeof(token)) {
+                memcpy(token, media, n);
+                token[n] = 0;
+                requested_stock = paper_type(token);
+                stock_specified = requested_stock != 0;
+            }
+            media = media[n] ? media + n + 1 : NULL;
+        }
+    }
     bool draft = (quality && !strcasecmp(quality, "draft")) || (ipp_quality && !strcmp(ipp_quality, "3"));
     struct raster_job state = {.toner_mode = draft ? M1520D_TONER_DRAFT : M1520D_TONER_OFF};
     const char *toner = cupsGetOption("m1520d-toner", count, parsed);
@@ -464,7 +494,7 @@ static bool filter(cups_raster_t *input, struct raster_source *source, FILE *buf
             m1520d_build_tone_curve(state.tone, tone.darkness, tone.density);
         }
 
-        state.paper_type = paper_type(stock ? stock : header.MediaType);
+        state.paper_type = stock_specified ? requested_stock : paper_type(header.MediaType);
         ok = state.paper_type && duplex == state.duplex && rotate_back == state.rotate_back &&
             find_media(&header, width, length, &state.media);
         if (ok && duplex)
@@ -488,6 +518,19 @@ static bool filter(cups_raster_t *input, struct raster_source *source, FILE *buf
         (!state.started || lhpl_end_job(write_file, buffer));
 }
 
+static FILE *job_buffer(void)
+{
+    char path[1024];
+    int fd = cupsTempFd(path, sizeof(path));
+    if (fd < 0) return NULL;
+    if (unlink(path) == 0) {
+        FILE *file = fdopen(fd, "w+b");
+        if (file) return file;
+    }
+    close(fd);
+    return NULL;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 6 && argc != 7) {
@@ -509,7 +552,7 @@ int main(int argc, char **argv)
     int fd = argc == 7 ? open(argv[6], O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
     struct raster_source source = {.fd = fd, .content_type = content_type};
     cups_raster_t *input = fd < 0 ? NULL : cupsRasterOpenIO(read_raster, &source, CUPS_RASTER_READ);
-    FILE *buffer = input ? tmpfile() : NULL;
+    FILE *buffer = input ? job_buffer() : NULL;
     char *end;
     unsigned long copies = strtoul(argv[4], &end, 10);
     bool duplex_conflict = false;

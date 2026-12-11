@@ -34,7 +34,9 @@ static int maintenance(int argc, char **argv)
 
     // Setting sleep can take three exchanges of up to 6.75 seconds each.
     // Reserve additional time for opening and closing the USB interface.
-    alarm(26);
+    // A supply reset can additionally require nine two-transfer status reads
+    // (2 s each) plus seven 250 ms pauses, without repeating the reset.
+    alarm(command == M1520D_RESET_TONER || command == M1520D_RESET_DRUM ? 32 : 26);
     int result = m1520d_usb_maintenance(command, minutes);
     alarm(0);
     if (result < 0) {

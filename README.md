@@ -2,17 +2,19 @@
 
 适用于通过 USB 连接的联想领像 **M1520D**（USB ID `17ef:56d0`），在 Apple 芯片 Mac 上以 ARM64 运行。原生安装包通过 macOS 的 CUPS 打印队列处理作业，驱动将栅格页面转换成 LHPL。扫描通过 macOS 的 ICA 模块按需打开，可另外启用局域网 AirPrint。
 
-**0.19.4（构建 27）** 的设置 App 名为「领像 M1520D 打印与扫描」。原生安装包仅包含 CUPS 打印、ICA 扫描与设置 App 使用的辅助程序。覆盖安装沿用原有队列、扫描链接和 AirPrint 注册。
+**0.19.5（构建 29）** 的设置 App 名为「领像 M1520D 打印与扫描」。原生安装包仅包含 CUPS 打印、ICA 扫描与设置 App 使用的辅助程序。覆盖安装沿用原有队列、扫描链接和 AirPrint 注册。
 
 **0.19.3（构建 26）验收记录。** 正式安装后已在「预览」确认 A4 和双面选项，并从「打印机与扫描仪」的同一台设备打开扫描窗口。A4 概览选区已在实机核对。[验收记录](docs/0.19.3-audit.md)
 
-## 安装 0.19.4
+## 安装 0.19.5
 
-[下载安装包（Apple 芯片）](https://github.com/Defenceforce1/m1520d-macos-driver/raw/refs/heads/main/downloads/领像-M1520D-打印与扫描-macOS-Apple芯片-v0.19.4.pkg)。要求 macOS 27.2 或以上。打开打印机，接好 USB，双击安装包并完成管理员授权。已有 0.19.3 可直接覆盖升级。公开包使用临时签名，安装包未经 Developer ID 签名或 Apple 公证。公开包省略本机原厂图标；驱动会在安装队列时查找已安装的原厂图标。
+[下载安装包（Apple 芯片）](https://github.com/Defenceforce1/m1520d-macos-driver/raw/refs/heads/main/downloads/领像-M1520D-打印与扫描-macOS-Apple芯片-v0.19.5.pkg)。要求 macOS 27.2 或以上。打开打印机，接好 USB，双击安装包并完成管理员授权。安装器支持已有原生队列的覆盖升级。公开包使用临时签名，安装包未经 Developer ID 签名或 Apple 公证。公开包省略本机原厂图标；驱动会在安装队列时查找已安装的原厂图标。
 
-安装包 SHA-256 为 `0c1155e99c13319f2465387b93297ae2d63ba8eae98477723263a90a668a7484`。
+安装包 SHA-256 为 `1462ad0ccd383eb123aa7342d580c5fa4ab069312c54714039ae0c9ed97e05d7`。
 
-实机已确认 0.19.3 升级到 0.19.4、Mac USB 出纸、iPhone AirPrint 出纸，以及系统扫描入口保存一份 2480 × 3504、300 dpi 的彩色 JPEG。升级前后的 AirPrint 注册配置一致。扫描白纸文稿时，可在设置 App 的「扫描设置」开启「白底校色」。同一张纸的 21,124 个亮部采样点 RGB 中位数由 (226, 216, 255) 变为 (221, 221, 223)。此样张用于白底验证，照片色准仍待独立测量。实机使用带本机图标的安装包；公开包中的六个可执行文件去除签名后及设置脚本均与实装版本逐字节一致。
+0.19.4 的实机记录确认了 0.19.3 升级到 0.19.4、Mac USB 出纸、iPhone AirPrint 出纸，以及系统扫描入口保存一份 2480 × 3504、300 dpi 的彩色 JPEG。升级前后的 AirPrint 注册配置一致。扫描白纸文稿时，可在设置 App 的「扫描设置」开启「白底校色」。同一张纸的 21,124 个亮部采样点 RGB 中位数由 (226, 216, 255) 变为 (221, 221, 223)。此样张用于白底验证，照片色准仍待独立测量。实机使用带本机图标的安装包；公开包中的六个可执行文件去除签名后及设置脚本均与实装版本逐字节一致。
+
+0.19.5 默认对彩色扫描启用白底校色。可在「扫描设置」关闭，已保存的选择在升级后继续生效。此版本改进了标准用户的队列设置授权、ICA 热拔插及扫描异常退出后的恢复，并在复印窗口增加了取消按钮。多页 PDF 建议保存到本机后再复制到 ExFAT 盘。[0.19.5 核验记录](docs/0.19.5-review.md)
 
 ## 兼容性与功能
 
@@ -40,7 +42,7 @@
 | 设备累计打印页数 | 读取打印机内置计数器。在实机上核对了一张双面纸增加两页 |
 | AirPrint 局域网打印 | iPhone 实机发现并打印一页。Apple Raster 双面报文已用模拟 USB 验证 |
 | 「图像捕捉」平板扫描、A4、灰度和彩色 | 支持 75、100、150、200、300、600 和 1200 dpi 输出。1200 档以 1200 × 600 dpi 采集，灰度已实机验证 |
-| 扫描服务随登录启动 | 安装后可在「图像捕捉」中直接选择扫描仪。扫描接口仅供本机使用 |
+| 原生 ICA 按需扫描 | 安装后可在「图像捕捉」中直接选择扫描仪。扫描接口仅供本机使用 |
 | 黑白文稿和 PNG | 黑白文稿、彩色 PNG 和原有 JPEG 路径通过模拟 USB 和 eSCL 测试。已通过 ImageCaptureCore 保存黑白 PNG 和单页 PDF |
 | 原生多页扫描和 PDF | 在 Mac 上逐页扫描、预览、排序、裁剪、删除和导出 PDF。已在实机采集、调整页序并导出两页，逐页裁剪通过软件测试 |
 | macOS 28 | 目标系统。待正式版本可用后验证 |
@@ -93,13 +95,15 @@
 
 从构建 17 的原生安装脚本开始，日常版只使用一条系统按需注册。开启 AirPrint 时它也负责 Bonjour 广播。关闭后只保留卸载清理规则，macOS 的「后台活动」中仍可能列出一项，空闲时无需运行 M1520D 进程。独立测试包不会安装或更改日常版的注册。
 
-卸载前请等待队列中的作业结束，退出 M1520D，再将「应用程序」里的 M1520D 移到废纸篓，或用 App Cleaner & Uninstaller 移除。打印滤镜和扫描模块会随 App 一起移除。若卸载工具列出 CUPS AirPrint 注册，请保留它，让系统在 App 移除后清理本驱动的队列、扫描链接和注册自身。升级或仍有作业时会推迟清理。
+App 安装在固定路径 `/Applications/M1520D.app`。移动或重命名它也会触发卸载清理。卸载前请等待队列中的作业结束，退出 M1520D，再将「应用程序」里的 M1520D 移到废纸篓，或用 App Cleaner & Uninstaller 移除。打印滤镜和扫描模块会随 App 一起移除。若卸载工具列出 CUPS AirPrint 注册，请保留它，让系统在 App 移除后清理本驱动的队列、扫描链接和注册自身。升级或仍有作业时会推迟清理。
 
 在 macOS 27.3 上实测，关闭 AirPrint 后用 App Cleaner & Uninstaller 10.0.3 卸载构建 17 的独立副本，App 和安装收据先被移除，系统随即自动清理了测试队列、扫描链接和注册。详见[实测记录](docs/0.19.3-audit.md)。
 
 如果卸载工具先停用或移除了注册，自动清理可能无法执行。可在「打印机与扫描仪」中移除 **Lenovo M1520D (Native)**，再到 Finder 的 `/Library/Image Capture/Devices/` 检查 `io.github.m1520d.settings.ica.app`。只移除指向已删除 M1520D App 的链接。
 
-旧版预编译 ZIP 使用以下命令安装 IPP 服务。服务随当前用户登录启动，系统打印面板里的名称为 **Lenovo M1520D (Native)**。新版脚本将日志写入打印队列目录中的 `printer.log`，达到 2 MiB 时轮转，只留上一份 `printer.log.O`。
+### 旧版 ZIP 的 IPP 服务
+
+以下命令仅用于旧版预编译 ZIP。服务随当前用户登录启动，系统打印面板里的名称为 **Lenovo M1520D (Native)**。新版脚本将日志写入打印队列目录中的 `printer.log`，达到 2 MiB 时轮转，只留上一份 `printer.log.O`。
 
 ```sh
 ./scripts/setup.sh install
@@ -251,6 +255,17 @@ ipptool -t ipp://127.0.0.1:28631/ipp/print /usr/share/cups/ipptool/get-printer-a
 `tests/test_document.py` 可生成带页码标签的 A4 测试 PDF。`make test` 检查纸张尺寸、类型和两档分辨率的 LHPL 报文，以及亮度调节、各灰阶段和黑白端点。`make test-status` 检查 IEEE 1284 状态报文中的故障、碳粉与硒鼓百分比、累计打印页数和缺失字段，也用模拟 USB 核对休眠回读和两类耗材复位。运行 `./build/m1520d-device-info` 可直接读取 JSON，其中 `-1` 表示设备未提供该数值。
 
 ## 正式分发
+
+原生包可通过以下命令使用钥匙串中的两张 Developer ID 证书签名并公证。生成的包可作为 GitHub Release 附件分发，随版本提供 SHA-256。
+
+```sh
+make settings-native
+./scripts/build-native-installer.sh --notarize \
+  'Developer ID Application: Your Name (TEAMID)' \
+  'Developer ID Installer: Your Name (TEAMID)' m1520d-notary ./M1520D.pkg
+```
+
+### 旧版 ZIP 与 DMG
 
 社区 ZIP 中的应用使用临时签名。要制作正式签名的 DMG，准备有效的 Developer ID Application 签名证书，以及通过 `xcrun notarytool store-credentials` 保存在钥匙串的公证配置。对解压后的完整安装包运行以下命令，输出路径放在安装包目录之外。
 

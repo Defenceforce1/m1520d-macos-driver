@@ -35,15 +35,16 @@ enum ScanMode: String, CaseIterable {
 }
 
 enum ScanPreferences {
+    static let defaultWhitePaperCorrection = true
     static let whitePaperKey = "scanWhitePaperCorrection"
 
     static func whitePaperCorrection(in bundleIdentifier: String? = Bundle.main.bundleIdentifier) -> Bool {
         guard let identifier = bundleIdentifier, identifier.hasSuffix(".ica") else {
-            return UserDefaults.standard.bool(forKey: whitePaperKey)
+            return UserDefaults.standard.object(forKey: whitePaperKey) as? Bool ?? defaultWhitePaperCorrection
         }
         let settingsDomain = String(identifier.dropLast(".ica".count))
         CFPreferencesAppSynchronize(settingsDomain as CFString)
-        return CFPreferencesCopyAppValue(whitePaperKey as CFString, settingsDomain as CFString) as? Bool == true
+        return CFPreferencesCopyAppValue(whitePaperKey as CFString, settingsDomain as CFString) as? Bool ?? defaultWhitePaperCorrection
     }
 }
 
@@ -427,7 +428,7 @@ private struct ScanDrain: Sendable {
         let success = process.map { $0.terminationReason == .exit && $0.terminationStatus == 0 } ?? false
         let homeFault = process.map { $0.terminationReason == .exit &&
             $0.terminationStatus == ScanCaptureFailure.homeFault.rawValue } ?? false
-        release(recheck: homeFault || (needsCheck && !success), homeFault: homeFault)
+        release(recheck: !success && (process != nil || needsCheck), homeFault: homeFault)
     }
 
     func finishCancelled(_ process: Process, waitForRelease: Bool) {
@@ -504,6 +505,15 @@ private func readScanOutput(_ input: FileHandle, rowInput: FileHandle?,
 
 func capture(region: ScanRegion, binary: URL, onRows: ((Int) -> Bool)? = nil, waitForRelease: Bool = false,
              shouldCancel: (() -> Bool)? = nil) throws -> Data {
+    let image = try captureRasterImage(region: region, binary: binary, onRows: onRows,
+                                       waitForRelease: waitForRelease, shouldCancel: shouldCancel)
+    let encoded = try encodeScanImage(image, region: region)
+    if shouldCancel?() == true { throw CancellationError() }
+    return encoded
+}
+
+func captureRasterImage(region: ScanRegion, binary: URL, onRows: ((Int) -> Bool)? = nil, waitForRelease: Bool = false,
+             shouldCancel: (() -> Bool)? = nil) throws -> CGImage {
     if shouldCancel?() == true { throw CancellationError() }
     let drain = try ScanDrain(binary: binary, shouldCancel: shouldCancel)
     let process = Process()
@@ -568,23 +578,17 @@ func capture(region: ScanRegion, binary: URL, onRows: ((Int) -> Bool)? = nil, wa
         try correctWhitePaper(&raster.pixels, width: Int(region.imageRect.width), height: Int(region.imageRect.height),
                               shouldCancel: shouldCancel ?? { false })
     }
-    let encoded: Data
+    let image: CGImage?
     if region.mode == .blackAndWhite {
-        encoded = try encodeScanImage(blackAndWhiteImage(pixels: raster.pixels, region: region), region: region)
-    } else if region.rowRepeat > 1 {
-        encoded = try encodeScanImage(byteImage(repeatedProvider(pixels: raster.pixels, region: region), region: region),
-                                      region: region)
+        image = blackAndWhiteImage(pixels: raster.pixels, region: region)
     } else {
-        // The image and encoder remain within the lifetime of the borrowed buffer.
-        encoded = try raster.pixels.withUnsafeBytes { bytes in
-            let provider = bytes.baseAddress.flatMap {
-                CGDataProvider(dataInfo: nil, data: $0, size: bytes.count, releaseData: { _, _, _ in })
-            }
-            return try encodeScanImage(byteImage(provider, region: region), region: region)
-        }
+        let provider = region.rowRepeat > 1 ? repeatedProvider(pixels: raster.pixels, region: region)
+            : CGDataProvider(data: raster.pixels as CFData)
+        image = byteImage(provider, region: region)
     }
+    guard let image else { throw NSError(domain: "M1520D scan image", code: 2) }
     if shouldCancel?() == true { throw CancellationError() }
-    return encoded
+    return image
 }
 
 private func byteImage(_ provider: CGDataProvider?, region: ScanRegion) -> CGImage? {

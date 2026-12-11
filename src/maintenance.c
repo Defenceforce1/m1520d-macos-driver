@@ -47,10 +47,10 @@ static int reset_supply(libusb_device_handle *usb, m1520d_maintenance_command_t 
 {
     if (supply_level(usb, command) < 0 || exchange(usb, command, 0) < 0)
         return -1;
-    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+    for (unsigned attempt = 0; attempt < 8; ++attempt) {
         if (supply_level(usb, command) == 100)
             return 0;
-        if (attempt + 1 < 3) wait_for_reply();
+        if (attempt + 1 < 8) wait_for_reply();
     }
     return -1;
 }

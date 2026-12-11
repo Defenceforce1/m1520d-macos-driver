@@ -34,12 +34,14 @@ struct ScanPage: Identifiable {
 private enum ScanDocumentError: LocalizedError {
     case image
     case pdf
+    case unsupportedDestination
     case replacePermissions
     case destinationChanged
 
     var errorDescription: String? {
         switch self {
         case .image: return "无法读取扫描图像。"
+        case .unsupportedDestination: return "此位置无法安全保存新文件。请选择本机文件夹导出 PDF。"
         case .pdf: return "无法生成完整的 PDF。"
         case .replacePermissions: return "无法保留原文件的权限。请另存为新文件。"
         case .destinationChanged: return "保存期间目标文件已更改。请重新选择保存位置。"
@@ -99,6 +101,12 @@ enum ScanPDF {
     private static func commit(_ temporary: URL, to destination: URL, replacing original: stat?) throws {
         guard let original else {
             guard renamex_np(temporary.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+                // link creates the destination atomically and fails if it exists.
+                // The staging directory and document are on the same volume.
+                if errno == ENOTSUP || errno == ENOSYS {
+                    if link(temporary.path, destination.path) == 0 { return }
+                    if errno == ENOTSUP || errno == EPERM || errno == ENOSYS { throw ScanDocumentError.unsupportedDestination }
+                }
                 if errno == EEXIST { throw ScanDocumentError.destinationChanged }
                 throw fileError()
             }

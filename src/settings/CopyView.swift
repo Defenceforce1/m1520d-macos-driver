@@ -69,6 +69,7 @@ struct CopyView: View {
                         .accessibilityAddTraits(.updatesFrequently)
                 }
                 Spacer()
+                if model.isScanning { Button("取消扫描") { model.cancelScan() } }
                 if !model.pages.isEmpty {
                     Button("清除") { model.clear() }
                         .disabled(model.busy)

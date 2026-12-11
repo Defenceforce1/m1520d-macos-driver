@@ -25,6 +25,12 @@ struct TestScanCapture {
             preconditionFailure("Expected ordinary sleep")
         } catch { precondition(error as? ScanCaptureFailure == .sleeping) }
 
+        try installFixture("[ \"$M1520D_SCAN_AFTER_CANCEL\" = 1 ] || exit 90\nexit 25")
+        do {
+            _ = try capture(region: region, binary: executable)
+            preconditionFailure("Expected failed readiness check")
+        } catch { precondition(error as? ScanCaptureFailure == .unsettled) }
+
         let failures = [
             (20, "扫描器仍忙"), (21, "扫描器仍在预热"),
             (22, "设备已停止扫描"), (23, "USB 接口不可用"), (25, "未确认设备就绪"),
@@ -235,16 +241,16 @@ struct TestScanCapture {
         precondition(ScanRegion(dpi: 75, mode: .grayscale, format: .png, whitePaperCorrection: true)?
             .whitePaperCorrection == false)
         let domain = "io.github.m1520d.capture-test.\(UUID().uuidString)"
-        precondition(!ScanPreferences.whitePaperCorrection(in: domain + ".ica"))
-        CFPreferencesSetAppValue(ScanPreferences.whitePaperKey as CFString, kCFBooleanTrue, domain as CFString)
+        precondition(ScanPreferences.whitePaperCorrection(in: domain + ".ica"))
+        CFPreferencesSetAppValue(ScanPreferences.whitePaperKey as CFString, kCFBooleanFalse, domain as CFString)
         CFPreferencesAppSynchronize(domain as CFString)
         defer {
             CFPreferencesSetAppValue(ScanPreferences.whitePaperKey as CFString, nil, domain as CFString)
             CFPreferencesAppSynchronize(domain as CFString)
         }
-        precondition(ScanPreferences.whitePaperCorrection(in: domain + ".ica"))
-        precondition(!ScanPreferences.whitePaperCorrection(in: domain + ".install-test.ica"))
-        print("Capture statuses, cancellation, PNG, live crop progress and opt-in paper correction: OK")
+        precondition(!ScanPreferences.whitePaperCorrection(in: domain + ".ica"))
+        precondition(ScanPreferences.whitePaperCorrection(in: domain + ".install-test.ica"))
+        print("Capture statuses, cancellation, PNG, live crop progress and default and explicit paper correction: OK")
     }
 
     private static func pixel(_ png: Data, x: Int, y: Int) -> [UInt8] {

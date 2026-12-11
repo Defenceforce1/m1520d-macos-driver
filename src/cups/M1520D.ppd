@@ -96,7 +96,7 @@
 *MediaType Stationery: "<</MediaType(Stationery)>>setpagedevice"
 *zh_CN.MediaType Stationery/信纸: ""
 *MediaType StationeryRecycled: "<</MediaType(StationeryRecycled)>>setpagedevice"
-*zh_CN.MediaType StationeryRecycled/stationery-recycled: ""
+*zh_CN.MediaType StationeryRecycled/再生纸: ""
 *MediaType StationeryHeavyweight: "<</MediaType(StationeryHeavyweight)>>setpagedevice"
 *zh_CN.MediaType StationeryHeavyweight/重磅纸: ""
 *MediaType Labels: "<</MediaType(Labels)>>setpagedevice"

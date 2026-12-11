@@ -4,7 +4,7 @@ import os
 private let captureLog = Logger(subsystem: "io.github.m1520d.settings.ica", category: "capture")
 
 // The ICA module and the settings app use the same validated USB capture path.
-// The Objective-C caller releases the returned CFData.
+// The Objective-C caller releases the returned CGImage.
 @_cdecl("M1520DICACopyImage")
 func copyImageForICA(dpi: Int32, pixelType: Int32, threshold: Int32,
                      x: Int32, y: Int32, width: Int32, height: Int32,
@@ -23,10 +23,10 @@ func copyImageForICA(dpi: Int32, pixelType: Int32, threshold: Int32,
         let onRows: ((Int) -> Bool)? = reportRows.map { report in
             { rows in report(context, Int32(rows)) != 0 }
         }
-        let data = try capture(region: region, binary: binary, onRows: onRows,
+        let image = try captureRasterImage(region: region, binary: binary, onRows: onRows,
                                shouldCancel: { check(context) != 0 })
         guard check(context) == 0 else { return nil }
-        return Unmanaged.passRetained(data as CFData).toOpaque()
+        return Unmanaged.passRetained(image).toOpaque()
     } catch is CancellationError {
         failureCode?.pointee = ScanCaptureFailure.cancelled.rawValue
         return nil

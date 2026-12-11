@@ -126,7 +126,7 @@ ICAError testProgress(ICASendNotificationPB *event)
     return noErr;
 }
 
-CFDataRef M1520DICACopyImage(int32_t dpi, int32_t pixelType, int32_t threshold,
+CGImageRef M1520DICACopyImage(int32_t dpi, int32_t pixelType, int32_t threshold,
     int32_t x, int32_t y, int32_t width, int32_t height, int32_t (*check)(void *),
     int32_t (*reportRows)(void *, int32_t), void *context, int32_t *failureCode)
 {
@@ -165,15 +165,9 @@ CFDataRef M1520DICACopyImage(int32_t dpi, int32_t pixelType, int32_t threshold,
     CGImageRef image = CGImageCreate(columns, rows, 8, 24, stride, colors, (CGBitmapInfo)kCGImageAlphaNone,
         provider, NULL, false, kCGRenderingIntentDefault);
     assert(image);
-    CFMutableDataRef data = CFDataCreateMutable(NULL, 0);
-    CGImageDestinationRef writer = CGImageDestinationCreateWithData(data, CFSTR("public.png"), 1, NULL);
-    CGImageDestinationAddImage(writer, image, NULL);
-    assert(CGImageDestinationFinalize(writer));
-    CFRelease(writer);
-    CGImageRelease(image);
     CGColorSpaceRelease(colors);
     CGDataProviderRelease(provider);
-    return data;
+    return image;
 }
 
 static ICAError scanToFolder(const ScannerObjectInfo *info, ICD_ScannerStartPB *job)
@@ -330,6 +324,21 @@ int main(void)
         assert([files removeItemAtURL:scanner.registrationURL error:NULL]);
         assert([files removeItemAtPath:directory error:NULL]);
         assert(closeSession(&info, NULL) == noErr && closeUSB(&info) == noErr);
+        ScannerObjectInfo descriptor = {0};
+        ScannerObjectInfo *shared = &descriptor;
+        dispatch_apply(2, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t worker) {
+            for (unsigned i = 0; i < 2000; ++i) {
+                @autoreleasepool {
+                    if (!worker) {
+                        assert(openUSB(location, shared) == noErr);
+                        assert(closeUSB(shared) == noErr);
+                    } else {
+                        M1520DScanner *snapshot = scannerForInfo(shared);
+                        if (snapshot) assert(snapshot.registrationURL != nil);
+                    }
+                }
+            }
+        });
         puts("ICA A4 edges, file-page progress and delivery, private raw files and cancellation acknowledgement: OK");
     }
 }
