@@ -120,7 +120,12 @@ enum NativePrintQueue {
 
     static func isConfigured() async throws -> Bool {
         let route = try await runSettingsCommand(URL(fileURLWithPath: "/usr/bin/lpstat"), arguments: ["-v", name])
-        return route.hasSuffix("ipp://127.0.0.1:18631/ipp/print") || route.contains("usb://Lenovo/M1520D?serial=")
+        // lpstat may localize the prefix even when invoked from a system app.
+        guard let scheme = route.range(of: "://") else { return false }
+        let prefix = route[..<scheme.lowerBound].split { $0.isWhitespace || $0 == ":" || $0 == "：" }.last
+        let address = route[scheme.upperBound...]
+        if prefix == "ipp" { return address == "127.0.0.1:18631/ipp/print" }
+        return prefix == "usb" && address.hasPrefix("Lenovo/M1520D?")
     }
 }
 

@@ -34,7 +34,44 @@ registration=/Library/LaunchDaemons/io.github.m1520d.cups.airprint.plist
 service=system/io.github.m1520d.cups.airprint
 
 discover_usb() {
-    lpinfo --include-schemes usb -v | sed -n 's|^direct \(usb://Lenovo/M1520D?serial=[A-Za-z0-9][A-Za-z0-9._~-]*\)$|\1|p'
+    lpinfo --include-schemes usb -v | sed -n 's|^direct \(usb://Lenovo/M1520D?[^[:space:]]*\)$|\1|p'
+}
+
+# lpstat can localize its prefix even in the C locale.
+queue_uri() {
+    case "$1" in *://*://*) return 1 ;; esac
+    value=${1##*：}
+    printf '%s\n' "${value##* }"
+}
+
+# Compare the complete decoded serial; keep the original URI for CUPS and rollback.
+usb_serial() {
+    printf '%s\n' "$1" | awk '
+        BEGIN { digits = "0123456789ABCDEF" }
+        NR != 1 || !/^usb:\/\/Lenovo\/M1520D\?/ || /[[:space:]#]/ { exit 1 }
+        {
+            sub(/^[^?]*\?/, "")
+            n = split($0, fields, "&")
+            for (i = 1; i <= n; i++) {
+                if (fields[i] !~ /^serial=/) continue
+                if (++seen != 1) exit 1
+                value = substr(fields[i], 8)
+                for (j = 1; j <= length(value); j++) {
+                    c = substr(value, j, 1)
+                    if (c == "%") {
+                        pair = toupper(substr(value, j+1, 2))
+                        if (pair !~ /^[0-9A-F][0-9A-F]$/) exit 1
+                        byte = 16*(index(digits, substr(pair, 1, 1))-1) + index(digits, substr(pair, 2, 1))-1
+                        if (byte < 32 || byte == 127) exit 1
+                        c = sprintf("%c", byte)
+                        j += 2
+                    } else if (c !~ /^[A-Za-z0-9._~-]$/) exit 1
+                    serial = serial c
+                }
+            }
+            if (!length(serial)) exit 1
+            print serial
+        }'
 }
 
 fail() {
@@ -45,7 +82,7 @@ fail() {
 case "$phase" in
     preinstall)
         usb=$(discover_usb)
-        [ "$(printf '%s\n' "$usb" | grep -c '^usb://Lenovo/M1520D?serial=' || true)" = 1 ] ||
+        serial=$(usb_serial "$usb") ||
             fail '请只连接一台已开机的 M1520D，再重新运行安装器。'
         if [ -e "$scanner_link" ] || [ -L "$scanner_link" ]; then
             [ -L "$scanner_link" ] && [ "$(readlink "$scanner_link")" = "$module" ] ||
@@ -58,17 +95,17 @@ case "$phase" in
         fi
         original_route=
         if route=$(lpstat -v "$queue" 2>/dev/null); then
+            route=$(queue_uri "$route") || fail '同名打印队列已被其他驱动使用。'
             case "$route" in
-                *"$legacy_route")
+                "$legacy_route")
                     [ "$profile" = native ] || fail '同名打印队列已被其他驱动使用。'
                     original_route=$legacy_route
                     ;;
-                *"$usb")
-                    grep -Fq "$filter" "$ppd" || fail '同名打印队列已被其他驱动使用。'
-                    original_route=$usb
-                    ;;
-                *"usb://Lenovo/M1520D?serial="*)
-                    fail '同名队列已绑定到其他设备。若要更换机器，请先处理该队列的待打印作业，再移除旧队列并重新安装。' ;;
+                'usb://Lenovo/M1520D?'*)
+                    grep -Fq " $filter\"" "$ppd" || fail '同名打印队列已被其他驱动使用。'
+                    bound=$(usb_serial "$route") && [ "$bound" = "$serial" ] ||
+                        fail '同名队列已绑定到其他设备。若要更换机器，请先处理该队列的待打印作业，再移除旧队列并重新安装。'
+                    original_route=$route ;;
                 *) fail '同名打印队列已被其他驱动使用。' ;;
             esac
             jobs=$(lpstat -W not-completed -o "$queue") || fail '无法读取打印队列的作业状态。'
@@ -157,9 +194,9 @@ case "$phase" in
             fail '没有找到指向扫描模块的系统链接。'
         [ -x "$filter" ] && [ -e "$module/Contents/MacOS/M1520DScanner" ] ||
             fail '安装后的打印滤镜或扫描模块缺失。'
-        usb=$(cat "$state/usb")
-        [ "$(discover_usb)" = "$usb" ] || fail '安装时 USB 连接发生变化，请重新连接后再试。'
-        serial=${usb##*serial=}
+        saved_serial=$(usb_serial "$(cat "$state/usb")")
+        usb=$(discover_usb)
+        serial=$(usb_serial "$usb") && [ "$serial" = "$saved_serial" ] || fail '安装时 USB 连接发生变化，请重新连接后再试。'
         # macOS identifies this USB scanner by the first 16 bytes of its serial.
         uuid=$(printf '%.16s' "$serial" | hexdump -ve '/1 "%02X"' |
             awk '{s=$0 "00000000000000000000000000000000"; print substr(s,1,8) "-" substr(s,9,4) "-" substr(s,13,4) "-" substr(s,17,4) "-" substr(s,21,12)}')
@@ -188,7 +225,9 @@ case "$phase" in
         queue_modified=true
         lpadmin -p "$queue" -D "$name" -v "$usb" -P "$configured" -o "printer-is-shared=$sharing" -E ||
             fail 'macOS 未能注册打印队列。'
-        lpstat -v "$queue" | grep -Fq "$usb" || fail '打印队列未绑定到预期的 USB 设备。'
+        route=$(lpstat -v "$queue") && route=$(queue_uri "$route") &&
+            bound=$(usb_serial "$route") && [ "$bound" = "$serial" ] ||
+            fail '打印队列未绑定到预期的 USB 设备。'
         if [ "$profile" = native ]; then
             setup="$app/Contents/Resources/setup.sh"
             mode=$(/bin/sh "$setup" session-mode)

@@ -90,12 +90,15 @@ static void scan_error(const char *format, ...)
     char message[256];
     va_list arguments;
     va_start(arguments, format);
-    vsnprintf(message, sizeof(message), format, arguments);
+    int length = vsnprintf(message, sizeof(message) - 1, format, arguments);
     va_end(arguments);
-    fprintf(stderr, "%s\n", message);
+    if (length < 0) return;
 #ifdef __APPLE__
     os_log_error(OS_LOG_DEFAULT, "%{public}s", message);
 #endif
+    size_t bytes = strlen(message);
+    message[bytes++] = '\n';
+    (void)write(STDERR_FILENO, message, bytes);
 }
 
 static void cancel_capture(int signal_number)

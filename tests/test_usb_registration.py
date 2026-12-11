@@ -206,6 +206,45 @@ class Registration(unittest.TestCase):
         self.configuration(False)
         self.assertTrue(self.route.exists())
 
+    def next_boot(self):
+        self.assertTrue(self.plist.is_file())
+        self.assertFalse(self.loaded.exists())
+        self.execute(self.bin / "launchctl", "bootstrap", "system", self.plist)
+        self.execute(*plistlib.loads(self.loaded.read_bytes())["ProgramArguments"])
+
+    def test_usb_identity_and_rollback(self):
+        base = "usb://Lenovo/M1520D?"
+        original = base + "location=123&serial=IS%4F-12_3%20A&interface=1"
+        self.env["TEST_USB"] = original
+        self.install()
+        self.configuration(True)
+        self.assertIn('*APScannerUUID: "49534F2D-3132-5F33-2041-000000000000"', self.ppd.read_text())
+        updated = base + "serial=ISO-12_3%20A&location=456"
+        self.env["TEST_USB"] = updated
+        (self.root / "fail-migrate").touch()
+        self.install(fail=True)
+        self.assertEqual(self.route.read_text().strip(), original)
+        self.install()
+        self.assertEqual(self.route.read_text().strip(), updated)
+        self.env["TEST_USB"] = base + "serial=OTHER"
+        self.execute("/bin/sh", self.installer, "preinstall", "native", "/", fail=True)
+        self.assertEqual(self.route.read_text().strip(), updated)
+
+    def test_reject_ambiguous_or_invalid_usb(self):
+        base = "usb://Lenovo/M1520D?"
+        for query in ["location=4", "serial=", "serial=A&serial=B", "serial=A%00", "serial=%0A",
+                      "serial=%0", "serial=A%XY", "serial=X#serial=Y", "serial=A\ndirect " + base + "serial=B"]:
+            with self.subTest(query=query):
+                self.env["TEST_USB"] = base + query
+                self.execute("/bin/sh", self.installer, "preinstall", "native", "/", fail=True)
+                self.assertFalse(self.marker.exists() or self.route.exists())
+
+    def test_legacy_and_native_removal_match(self):
+        self.install()
+        program = self.configuration(True)[2]
+        legacy = self.isolate("scripts/setup.sh")
+        self.assertIn("clean='" + program + "'", legacy)
+
     def test_remove_when_off(self):
         self.install()
         self.mode("airprint")
@@ -221,11 +260,14 @@ class Registration(unittest.TestCase):
         (self.root / "fail-jobs").touch()
         self.execute(*args)
         self.assertTrue(self.route.exists())
+        self.assertFalse(self.loaded.exists())
         (self.root / "jobs").write_text("pending-job")
-        self.execute(*args)
-        self.assertTrue(self.route.exists() and self.link.is_symlink() and self.loaded.exists())
+        self.next_boot()
+        self.assertTrue(self.route.exists() and self.link.is_symlink() and self.plist.exists())
+        self.assertFalse(self.loaded.exists())
+        self.assertEqual((self.root / "jobs").read_text(), "pending-job")
         (self.root / "jobs").write_text("")
-        self.execute(*args)
+        self.next_boot()
         self.assertFalse(self.route.exists() or self.link.is_symlink() or self.plist.exists() or self.loaded.exists())
 
     def test_validated_legacy_defaults_and_shared_reads(self):
@@ -271,8 +313,8 @@ class Registration(unittest.TestCase):
         self.route.unlink()
         (self.root / "fail-cups").touch()
         self.execute(*args)
-        self.assertTrue(self.link.is_symlink() and self.loaded.exists())
-        self.execute(*args)
+        self.assertTrue(self.link.is_symlink() and self.plist.exists())
+        self.next_boot()
         self.assertFalse(self.link.is_symlink() or self.loaded.exists() or self.plist.exists())
 
     def test_other_queue(self):

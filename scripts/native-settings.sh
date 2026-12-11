@@ -159,19 +159,26 @@ check_absent() {
     if [ -e "$app" ] || [ -L "$app" ]; then exit 0; fi
     if [ -e "$marker" ] && [ -n "$(/usr/bin/find "$marker" -mmin -10 -print)" ]; then exit 0; fi
 }
+# Leave the on-disk plist for the next system boot. Unloading this job stops
+# PathState from restarting it while the app is absent and documents are held.
+defer_cleanup() {
+    check_absent
+    /bin/launchctl bootout "$1"
+    exit 0
+}
 check_absent
 ppd="/etc/cups/ppd/$1.ppd"
 if [ -f "$ppd" ] && /usr/bin/grep -Fq " $app/Contents/Helpers/m1520d-cups-filter\"" "$ppd"; then
     if ! route=$(/usr/bin/lpstat -v "$1" 2>/dev/null); then
         # An orphaned PPD may outlive a removed queue. Defer if CUPS is down.
-        /usr/bin/lpstat -v >/dev/null 2>&1 || exit 0
+        /usr/bin/lpstat -v >/dev/null 2>&1 || defer_cleanup "$3"
         route=
     fi
     case "$route" in
         *://*usb://*) ;; # A different URI containing the USB route.
-        *"usb://Lenovo/M1520D?serial="*)
-            jobs=$(/usr/bin/lpstat -W not-completed -o "$1") || exit 0
-            [ -z "$jobs" ] || exit 0
+        *[[:space:]:]"usb://Lenovo/M1520D?"*|*"：usb://Lenovo/M1520D?"*)
+            jobs=$(/usr/bin/lpstat -W not-completed -o "$1") || defer_cleanup "$3"
+            [ -z "$jobs" ] || defer_cleanup "$3"
             check_absent
             /usr/sbin/lpadmin -x "$1"
             ;;
@@ -251,7 +258,7 @@ uses_usb_queue() {
     route=$(/usr/bin/lpstat -v "$QUEUE" 2>/dev/null) || return 1
     case "$route" in
         *://*usb://*) return 1 ;;
-        *'usb://Lenovo/M1520D?serial='*) return 0 ;;
+        *[[:space:]:]'usb://Lenovo/M1520D?'*|*'：usb://Lenovo/M1520D?'*) return 0 ;;
         *) return 1 ;;
     esac
 }

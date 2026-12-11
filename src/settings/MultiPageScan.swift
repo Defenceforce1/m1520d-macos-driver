@@ -41,7 +41,7 @@ private enum ScanDocumentError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .image: return "无法读取扫描图像。"
-        case .unsupportedDestination: return "此位置无法安全保存新文件。请选择本机文件夹导出 PDF。"
+        case .unsupportedDestination: return "此位置无法安全新建 PDF。请先保存到 Mac，再用访达复制到目标位置。"
         case .pdf: return "无法生成完整的 PDF。"
         case .replacePermissions: return "无法保留原文件的权限。请另存为新文件。"
         case .destinationChanged: return "保存期间目标文件已更改。请重新选择保存位置。"

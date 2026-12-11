@@ -134,9 +134,11 @@ int mock_nanosleep(const struct timespec *delay, struct timespec *remaining)
 ssize_t mock_write(int fd, const void *buf, size_t count)
 {
     const char expected[] = "M1520D_SCAN_ROWS 1\n";
-    assert(fd == STDERR_FILENO && count == sizeof(expected) - 1);
-    assert(memcmp(buf, expected, count) == 0);
-    ++row_updates;
+    assert(fd == STDERR_FILENO && count > 0 && count <= 256 && ((const char *)buf)[count-1] == '\n');
+    if (count >= 6 && memcmp(buf, "M1520D", 6) == 0) {
+        assert(count == sizeof(expected) - 1 && memcmp(buf, expected, count) == 0);
+        ++row_updates;
+    }
     errno = EAGAIN;
     return -1; // A full progress pipe must not stop the acquisition.
 }
