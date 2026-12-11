@@ -85,6 +85,7 @@ static bool write_file(void *output, const void *bytes, size_t count)
 
 struct raster_source {
     int fd;
+    const char *content_type;  // Original document submitted to CUPS.
     size_t bytes_read;
     unsigned char prefix[12];
     unsigned char pending_byte;
@@ -284,6 +285,17 @@ static bool encode_page(cups_raster_t *input, const cups_page_header2_t *source,
     return ok && state->rows == state->media.raster_height;
 }
 
+static unsigned raster_copies(const struct raster_source *source, const cups_page_header2_t *header,
+    unsigned requested_copies)
+{
+    // macOS expands copies when rendering a document to Apple Raster, whose
+    // file format has no copy count. Direct Apple Raster submissions use IPP.
+    if (!memcmp(source->prefix, "UNIRAST", 8) &&
+        source->content_type && strcmp(source->content_type, "image/urf") != 0)
+        return 1;
+    return header->NumCopies ? header->NumCopies : requested_copies;
+}
+
 static bool filter(cups_raster_t *input, struct raster_source *source, FILE *buffer, const char *title,
     unsigned requested_copies, int count, cups_option_t *parsed)
 {
@@ -315,6 +327,7 @@ static bool filter(cups_raster_t *input, struct raster_source *source, FILE *buf
     cups_page_header2_t header;
     bool ok = true;
     uint32_t pages = 0, expected_pages = 0;
+    unsigned job_copies = 0;
     while (ok) {
         size_t before_header = source->bytes_read;
         if (!cupsRasterReadHeader2(input, &header)) {
@@ -324,8 +337,13 @@ static bool filter(cups_raster_t *input, struct raster_source *source, FILE *buf
                 source->bytes_read == before_header && !cupsRasterErrorString();
             break;
         }
-        if (pages == 0) expected_pages = expected_page_count(source, &header);
-        if (expected_pages && pages >= expected_pages) {
+        unsigned page_copies = raster_copies(source, &header, requested_copies);
+        if (pages == 0) {
+            expected_pages = expected_page_count(source, &header);
+            job_copies = page_copies;
+        }
+        if (page_copies == 0 || page_copies > 99 || page_copies != job_copies ||
+            (expected_pages && pages >= expected_pages)) {
             ok = false;
             break;
         }
@@ -358,8 +376,7 @@ static bool filter(cups_raster_t *input, struct raster_source *source, FILE *buf
             ok = encode_page(input, &header, &state, width, length, matrix);
         if (ok && (!state.skip_blank || !m1520d_raster_is_blank(&state))) {
             if (!state.started) {
-                unsigned copies = header.NumCopies > 0 && header.NumCopies <= 99 ? header.NumCopies : requested_copies;
-                ok = lhpl_start_job(write_file, buffer, copies, duplex, state.x_dpi);
+                ok = lhpl_start_job(write_file, buffer, job_copies, duplex, state.x_dpi);
                 state.started = ok;
             }
             if (ok && state.rotate_pages != (state.rotate_back && pages % 2 == 1))
@@ -393,7 +410,7 @@ int main(int argc, char **argv)
     }
 
     int fd = argc == 7 ? open(argv[6], O_RDONLY | O_CLOEXEC) : STDIN_FILENO;
-    struct raster_source source = {.fd = fd};
+    struct raster_source source = {.fd = fd, .content_type = content_type};
     cups_raster_t *input = fd < 0 ? NULL : cupsRasterOpenIO(read_raster, &source, CUPS_RASTER_READ);
     FILE *buffer = input ? tmpfile() : NULL;
     char *end;

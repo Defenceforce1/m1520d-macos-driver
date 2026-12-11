@@ -81,7 +81,7 @@
 
 卸载时，退出 M1520D，再将「应用程序」里的 M1520D 移到废纸篓，或用 App Cleaner & Uninstaller 移除。打印滤镜和扫描模块随 App 一起移除。AirPrint 开启时，同一项注册会在 App 移除后清理系统队列和扫描链接。如果卸载工具列出 CUPS AirPrint 注册，请将那一项留给自动清理。AirPrint 关闭时，可在「打印机与扫描仪」移除 **Lenovo M1520D (Native)**，并在 Finder 前往 `/Library/Image Capture/Devices/` 移除 `io.github.m1520d.settings.ica.app` 链接。
 
-旧版预编译 ZIP 使用以下命令安装 IPP 服务。服务随当前用户登录启动，系统打印面板里的名称为 **Lenovo M1520D (Native)**。
+旧版预编译 ZIP 使用以下命令安装 IPP 服务。服务随当前用户登录启动，系统打印面板里的名称为 **Lenovo M1520D (Native)**。新版脚本将日志写入打印队列目录中的 `printer.log`，达到 2 MiB 时轮转，只留上一份 `printer.log.O`。
 
 ```sh
 ./scripts/setup.sh install

@@ -202,8 +202,8 @@ static bool read_page(libusb_device_handle *usb, const struct ScanFormat *format
     unsigned char header[8];
     size_t received = 0;
     size_t stride = (size_t)format->capture_width * channels;
-    time_t deadline = time(NULL) + 90;
-    while (time(NULL) <= deadline) {
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC) + UINT64_C(90000000000);
+    while (clock_gettime_nsec_np(CLOCK_MONOTONIC) <= deadline) {
         // Drain a canceled scan so the next capture can acquire the firmware lock.
         if (!transfer(usb, INPUT_ENDPOINT, header, sizeof(header), 15000))
             return false;
@@ -220,7 +220,7 @@ static bool read_page(libusb_device_handle *usb, const struct ScanFormat *format
             scan_error("Unexpected scanner data frame.");
             return false;
         }
-        if (!transfer(usb, INPUT_ENDPOINT, image + received, length, 5000))
+        if (!transfer(usb, INPUT_ENDPOINT, canceled ? image : image + received, length, 5000))
             return false;
         received += length;
     }
@@ -313,6 +313,7 @@ static bool write_image(const unsigned char *source, const struct ScanFormat *fo
     size_t row_size = (size_t)format->output_width * channels;
     unsigned char scaled[1653 * 3]; // The widest resized row is the 200 dpi RGB row.
     for (unsigned y = 0; y < format->output_height; ++y) {
+        if (canceled) return false;
         const unsigned char *row = source + y * stride;
         if (format->source_step != format->output_step) {
             resize_row(scaled, source, stride, format, y, channels);

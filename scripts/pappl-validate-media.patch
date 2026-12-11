@@ -1,0 +1,138 @@
+--- a/pappl/printer.h
++++ b/pappl/printer.h
+@@ -300,6 +300,7 @@
+   pappl_pr_rstartpage_cb_t	rstartpage_cb;	// Start raster page callback
+   pappl_pr_rwriteline_cb_t	rwriteline_cb;	// Write raster line callback
+   pappl_pr_status_cb_t		status_cb;	// Status callback
++  bool (*validate_media_cb)(const pappl_media_col_t *media, pappl_sides_t sides);
+   pappl_pr_testpage_cb_t	testpage_cb;	// Test page callback
+ 
+   pappl_dither_t	gdither;		// 'auto', 'text', and 'graphic' dither array
+--- a/pappl/printer-private.h
++++ b/pappl/printer-private.h
+@@ -175,6 +175,7 @@
+ extern const char	*_papplMarkerTypeString(pappl_supply_type_t v) _PAPPL_PRIVATE;
+ extern ipp_t		*_papplMediaColExport(pappl_pr_driver_data_t *driver_data, pappl_media_col_t *media, bool db) _PAPPL_PRIVATE;
+ extern void		_papplMediaColImport(ipp_t *col, pappl_media_col_t *media) _PAPPL_PRIVATE;
++extern void _papplJobResolveMedia(const pappl_pr_driver_data_t *driver, ipp_t *attrs, pappl_media_col_t *media) _PAPPL_PRIVATE;
+ 
+ extern const char	*_papplMediaTrackingString(pappl_media_tracking_t v);
+ extern pappl_media_tracking_t _papplMediaTrackingValue(const char *s);
+--- a/pappl/job-process.c
++++ b/pappl/job-process.c
+@@ -163,27 +163,7 @@
+   }
+ 
+   // media-xxx
+-  options->media = printer->driver_data.media_default;
+-
+-  if ((attr = ippFindAttribute(job->attrs, "media-col", IPP_TAG_BEGIN_COLLECTION)) != NULL)
+-  {
+-    options->media.source[0] = '\0';
+-
+-    _papplMediaColImport(ippGetCollection(attr, 0), &options->media);
+-  }
+-  else if ((attr = ippFindAttribute(job->attrs, "media", IPP_TAG_ZERO)) != NULL)
+-  {
+-    const char	*pwg_name = ippGetString(attr, 0, NULL);
+-    pwg_media_t	*pwg_media = pwgMediaForPWG(pwg_name);
+-
+-    if (pwg_name && pwg_media)
+-    {
+-      papplCopyString(options->media.size_name, pwg_name, sizeof(options->media.size_name));
+-      options->media.size_width  = pwg_media->width;
+-      options->media.size_length = pwg_media->length;
+-      options->media.source[0]   = '\0';
+-    }
+-  }
++  _papplJobResolveMedia(&printer->driver_data, job->attrs, &options->media);
+ 
+   if (!options->media.source[0])
+   {
+--- a/pappl/printer-support.c
++++ b/pappl/printer-support.c
+@@ -582,7 +582,7 @@
+     media->left_offset = ippGetInteger(left_offset, 0);
+   if (right_margin)
+     media->right_margin = ippGetInteger(right_margin, 0);
+-  if (source)
++  if (ippGetString(source, 0, NULL))
+     papplCopyString(media->source, ippGetString(source, 0, NULL), sizeof(media->source));
+   if (top_margin)
+     media->top_margin = ippGetInteger(top_margin, 0);
+@@ -590,10 +590,43 @@
+     media->top_offset = ippGetInteger(top_offset, 0);
+   if (tracking)
+     media->tracking = _papplMediaTrackingValue(ippGetString(tracking, 0, NULL));
+-  if (type)
++  if (ippGetString(type, 0, NULL))
+     papplCopyString(media->type, ippGetString(type, 0, NULL), sizeof(media->type));
+ }
+ 
++
++
++void
++_papplJobResolveMedia(
++    const pappl_pr_driver_data_t *driver,
++    ipp_t                        *attrs,
++    pappl_media_col_t            *media)
++{
++  ipp_t *col = ippGetCollection(ippFindAttribute(attrs, "media-col", IPP_TAG_BEGIN_COLLECTION), 0);
++  const char *type = ippGetString(ippFindAttribute(col, "media-type", IPP_TAG_ZERO), 0, NULL);
++  *media = driver->media_default;
++
++  if (col)
++  {
++    media->source[0] = '\0';
++    _papplMediaColImport(col, media);
++  }
++  else
++  {
++    const char *name = ippGetString(ippFindAttribute(attrs, "media", IPP_TAG_ZERO), 0, NULL);
++    pwg_media_t *pwg = name ? pwgMediaForPWG(name) : NULL;
++    if (pwg)
++    {
++      papplCopyString(media->size_name, name, sizeof(media->size_name));
++      media->size_width = pwg->width;
++      media->size_length = pwg->length;
++      media->source[0] = '\0';
++    }
++  }
++
++  if (!type && (type = ippGetString(ippFindAttribute(attrs, "media-type", IPP_TAG_ZERO), 0, NULL)) != NULL)
++    papplCopyString(media->type, type, sizeof(media->type));
++}
+ 
+ 
+ //
+--- a/pappl/printer-ipp.c
++++ b/pappl/printer-ipp.c
+@@ -2541,6 +2541,28 @@
+     }
+   }
+ 
++  if (valid && client->printer->driver_data.validate_media_cb)
++  {
++    ipp_attribute_t *side_attr = ippFindAttribute(client->request, "sides", IPP_TAG_KEYWORD);
++    ipp_attribute_t *media_attr = ippFindAttribute(client->request, "media-col", IPP_TAG_BEGIN_COLLECTION);
++    pappl_sides_t sides = side_attr ? _papplSidesValue(ippGetString(side_attr, 0, NULL)) : client->printer->driver_data.sides_default;
++    pappl_media_col_t media;
++
++    _papplJobResolveMedia(&client->printer->driver_data, client->request, &media);
++    if (!client->printer->driver_data.validate_media_cb(&media, sides))
++    {
++      if (!media_attr)
++        media_attr = ippFindAttribute(client->request, "media", IPP_TAG_ZERO);
++      if (side_attr)
++        papplClientRespondIPPUnsupported(client, side_attr);
++      if (media_attr)
++        papplClientRespondIPPUnsupported(client, media_attr);
++      if (!side_attr && !media_attr)
++        papplClientRespondIPP(client, IPP_STATUS_ERROR_ATTRIBUTES_OR_VALUES, "Unsupported sides and media combination.");
++      valid = false;
++    }
++  }
++
+   _papplRWUnlock(client->printer);
+ 
+   return (valid);

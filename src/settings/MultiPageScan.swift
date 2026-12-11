@@ -34,31 +34,125 @@ struct ScanPage: Identifiable {
 private enum ScanDocumentError: LocalizedError {
     case image
     case pdf
+    case replacePermissions
+    case destinationChanged
 
     var errorDescription: String? {
         switch self {
         case .image: return "无法读取扫描图像。"
         case .pdf: return "无法生成完整的 PDF。"
+        case .replacePermissions: return "无法保留原文件的权限。请另存为新文件。"
+        case .destinationChanged: return "保存期间目标文件已更改。请重新选择保存位置。"
         }
     }
 }
 
 enum ScanPDF {
     static func write(_ pages: [ScanPage], to destination: URL) throws {
-        guard !pages.isEmpty else { throw ScanDocumentError.pdf }
-        let temporary = destination.deletingLastPathComponent()
-            .appendingPathComponent(".m1520d-\(UUID().uuidString).pdf")
-        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard !pages.isEmpty, destination.isFileURL else { throw ScanDocumentError.pdf }
+        let scoped = destination.startAccessingSecurityScopedResource()
+        defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
+        let original = try revision(of: destination)
+        // A private directory on the destination volume keeps the replacement
+        // atomic without exposing the new document while its ACL is prepared.
+        let staging = destination.deletingLastPathComponent()
+            .appendingPathComponent(".m1520d-\(UUID().uuidString)", isDirectory: true)
+        guard mkdir(staging.path, 0o700) == 0 else { throw fileError() }
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try removeInheritedAccess(to: staging)
+
+        let temporary = staging.appendingPathComponent("document.pdf")
+        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw fileError() }
         close(fd)
-        defer { try? FileManager.default.removeItem(at: temporary) }
         try render(pages, to: temporary)
         guard CGPDFDocument(temporary as CFURL)?.numberOfPages == pages.count else {
             throw ScanDocumentError.pdf
         }
-        guard rename(temporary.path, destination.path) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        try commit(temporary, to: destination, replacing: original)
+    }
+
+    private static func removeInheritedAccess(to directory: URL) throws {
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw fileError() }
+        defer { close(fd) }
+        guard let empty = acl_init(0) else { throw fileError() }
+        defer { acl_free(UnsafeMutableRawPointer(empty)) }
+        if acl_set_fd_np(fd, empty, ACL_TYPE_EXTENDED) != 0 && errno != ENOTSUP {
+            throw fileError()
         }
+        guard fchmod(fd, 0o700) == 0 else { throw fileError() }
+    }
+
+    private static func revision(of destination: URL) throws -> stat? {
+        var info = stat()
+        if lstat(destination.path, &info) == 0 {
+            guard info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o7000 == 0 else {
+                throw ScanDocumentError.replacePermissions
+            }
+            return info
+        }
+        guard errno == ENOENT else { throw fileError() }
+        return nil
+    }
+
+    private static func commit(_ temporary: URL, to destination: URL, replacing original: stat?) throws {
+        guard let original else {
+            guard renamex_np(temporary.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+                if errno == EEXIST { throw ScanDocumentError.destinationChanged }
+                throw fileError()
+            }
+            return
+        }
+
+        let existing = open(destination.path, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard existing >= 0 else { throw fileError() }
+        defer { close(existing) }
+        var opened = stat()
+        guard fstat(existing, &opened) == 0, sameRevision(original, opened) else {
+            throw ScanDocumentError.destinationChanged
+        }
+
+        let replacement = open(temporary.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+        guard replacement >= 0 else { throw fileError() }
+        defer { close(replacement) }
+        var saved = stat()
+        guard fstat(replacement, &saved) == 0 else { throw fileError() }
+        if saved.st_uid != original.st_uid || saved.st_gid != original.st_gid {
+            guard fchown(replacement, original.st_uid, original.st_gid) == 0 else {
+                throw ScanDocumentError.replacePermissions
+            }
+        }
+        guard fchmod(replacement, original.st_mode & 0o777) == 0 else {
+            throw ScanDocumentError.replacePermissions
+        }
+        if let acl = acl_get_fd_np(existing, ACL_TYPE_EXTENDED) {
+            defer { acl_free(UnsafeMutableRawPointer(acl)) }
+            guard acl_set_fd_np(replacement, acl, ACL_TYPE_EXTENDED) == 0 else {
+                throw ScanDocumentError.replacePermissions
+            }
+        } else if errno != ENOENT && errno != ENOTSUP {
+            throw ScanDocumentError.replacePermissions
+        }
+        guard fstat(replacement, &saved) == 0, saved.st_uid == original.st_uid,
+              saved.st_gid == original.st_gid, saved.st_mode & 0o777 == original.st_mode & 0o777 else {
+            throw ScanDocumentError.replacePermissions
+        }
+
+        var current = stat()
+        guard lstat(destination.path, &current) == 0, sameRevision(original, current) else {
+            throw ScanDocumentError.destinationChanged
+        }
+        guard rename(temporary.path, destination.path) == 0 else { throw fileError() }
+    }
+
+    private static func sameRevision(_ a: stat, _ b: stat) -> Bool {
+        a.st_dev == b.st_dev && a.st_ino == b.st_ino &&
+            a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec && a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec
+    }
+
+    private static func fileError() -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
 
     private static func render(_ pages: [ScanPage], to url: URL) throws {

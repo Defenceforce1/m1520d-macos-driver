@@ -21,6 +21,7 @@
 #define DEFAULT_PORT 18631
 #define AIRPRINT_PORT 18634
 #define IDLE_SECONDS 12
+#define LOG_SIZE_LIMIT (2U * 1024U * 1024U)
 #define MODEL "Lenovo M1520D"
 #define DRIVER "lenovo-m1520d"
 #define AIRPRINT_NAME MODEL " (AirPrint)"
@@ -67,6 +68,20 @@ static m1520d_paper_type_t find_paper_type(const char *type)
         if (strcmp(type, paper_types[i].name) == 0)
             return paper_types[i].value;
     return 0;
+}
+
+static bool duplex_supported(const struct m1520d_media *media, m1520d_paper_type_t type)
+{
+    return (type == M1520D_PAPER_PLAIN || type == M1520D_PAPER_RECYCLED) &&
+        media->name && (!strcmp(media->name, "iso_a4_210x297mm") || !strcmp(media->name, "na_letter_8.5x11in"));
+}
+
+static bool validate_job_media(const pappl_media_col_t *requested, pappl_sides_t sides)
+{
+    if (sides == PAPPL_SIDES_ONE_SIDED)
+        return true;
+    struct m1520d_media media;
+    return resolve_media(requested, &media) && duplex_supported(&media, find_paper_type(requested->type));
 }
 
 static void read_page_settings(pappl_job_t *job, struct raster_job *state)
@@ -134,8 +149,8 @@ static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
         return false;
     }
     bool duplex = options->sides != PAPPL_SIDES_ONE_SIDED;
-    if (duplex && (paper_type == M1520D_PAPER_THICK || paper_type == M1520D_PAPER_LABELS)) {
-        papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Thick paper and labels support one-sided printing only.");
+    if (duplex && !duplex_supported(&media, paper_type)) {
+        papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Automatic duplex requires A4 or Letter plain or recycled paper.");
         return false;
     }
     struct raster_job *state = calloc(1, sizeof(*state));
@@ -147,12 +162,6 @@ static bool start_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_devic
     // The M1520D reverses the back-side feed for long-edge jobs.
     state->rotate_back = options->sides == PAPPL_SIDES_TWO_SIDED_LONG_EDGE;
     state->toner_mode = read_toner_mode(job, options->print_quality == IPP_QUALITY_DRAFT);
-    if (duplex && (media.name == NULL || (strcmp(media.name, "iso_a4_210x297mm") != 0 &&
-        strcmp(media.name, "na_letter_8.5x11in") != 0))) {
-        papplLogJob(job, PAPPL_LOGLEVEL_ERROR, "Automatic duplex requires A4 or Letter paper.");
-        free(state);
-        return false;
-    }
     read_page_settings(job, state);
     m1520d_tone_settings_t tone_settings = {0};
     if (!m1520d_read_tone_settings(spool_directory, &tone_settings))
@@ -298,6 +307,8 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
         return false;
     snprintf(driver->make_and_model, sizeof(driver->make_and_model), "%s", MODEL);
     driver->status_cb = printer_status;
+    driver->max_copies = 99;
+    driver->validate_media_cb = validate_job_media;
     driver->rstartjob_cb = start_job;
     driver->rstartpage_cb = start_page;
     driver->rwriteline_cb = raster_line;
@@ -429,10 +440,22 @@ int main(int argc, char **argv)
         fputs("Unable to lock the M1520D print queue. Check for another running service.\n", stderr);
         return EXIT_FAILURE;
     }
+    const char *managed_log = getenv("M1520D_MANAGED_LOG");
+    bool log_to_spool = activated || (managed_log && strcmp(managed_log, "1") == 0);
+    char log_path[PATH_MAX];
+    if (log_to_spool) {
+        int length = snprintf(log_path, sizeof(log_path), "%s/printer.log", spool_directory);
+        // Leave room for PAPPL's rotated ".O" suffix.
+        if (length <= 0 || (size_t)length + sizeof(".O") > sizeof(log_path)) {
+            fputs("The printer log path is too long.\n", stderr);
+            return EXIT_FAILURE;
+        }
+    }
     pappl_system_t *system = papplSystemCreate(PAPPL_SOPTIONS_NO_TLS, MODEL, (int)port,
-        airprint ? "_universal,_print" : NULL, argv[2], "-", PAPPL_LOGLEVEL_INFO, NULL, false);
+        airprint ? "_universal,_print" : NULL, argv[2], log_to_spool ? log_path : "-", PAPPL_LOGLEVEL_INFO, NULL, false);
     if (system == NULL)
         return EXIT_FAILURE;
+    papplSystemSetMaxLogSize(system, log_to_spool ? LOG_SIZE_LIMIT : 0);
     bool listening = activated ?
         activate_print_listener(system, "Listener", (int)port, INADDR_LOOPBACK, true) &&
         activate_print_listener(system, "AirPrint", AIRPRINT_PORT, INADDR_ANY, false) :

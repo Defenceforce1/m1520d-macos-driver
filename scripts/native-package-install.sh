@@ -75,7 +75,9 @@ case "$phase" in
         if [ -n "$original_route" ]; then
             cp "$ppd" "$state/previous.ppd"
             printf '%s\n' "$original_route" > "$state/previous-route"
-            lpoptions -p "$queue" | tr ' ' '\n' | sed -n 's/^printer-is-shared=//p' > "$state/previous-sharing"
+            sharing=$(lpoptions -p "$queue" | tr ' ' '\n' | sed -n 's/^printer-is-shared=//p')
+            if [ "$sharing" != true ]; then sharing=false; fi
+            printf '%s\n' "$sharing" > "$state/previous-sharing"
         fi
         if [ -L "$scanner_link" ]; then touch "$state/previous-link"; fi
         if [ -d "$app" ]; then /usr/bin/ditto "$app" "$state/previous.app"; fi
@@ -124,7 +126,11 @@ case "$phase" in
         printf '*APScannerUUID: "%s"\n*APICADriver: True\n*APScannerModulePath: "%s"\n' "$uuid" "$module" >> "$configured"
         icon="$app/Contents/Resources/M1520D.icns"
         if [ ! -r "$icon" ]; then icon='/Library/Printers/Lenovo/Icons/Lenovo CMFP.icns'; fi
-        if [ -r "$icon" ]; then printf '*APPrinterIconPath: "%s"\n' "$icon" >> "$configured"; fi
+        if [ -r "$icon" ]; then
+            printf '*APPrinterIconPath: "%s"\n' "$icon" >> "$configured"
+        else
+            echo '未找到可选的打印机图标，将使用 macOS 默认图标。' >&2
+        fi
         cupstestppd -q "$configured"
         sharing=false
         if [ -f "$state/previous-sharing" ] && [ "$(cat "$state/previous-sharing")" = true ]; then sharing=true; fi

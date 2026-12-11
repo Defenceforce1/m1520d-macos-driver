@@ -43,7 +43,7 @@ struct CopyView: View {
                     if let image = model.sheetPreview {
                         HStack {
                             Spacer()
-                            Image(nsImage: image)
+                            Image(decorative: image, scale: 1)
                                 .resizable()
                                 .scaledToFit()
                                 .frame(height: 180)

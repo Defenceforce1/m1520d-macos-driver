@@ -5,30 +5,55 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class PrintWorkflowDelegate: NSObject, NSApplicationDelegate, ObservableObject {
-    @Published var incoming: URL?
+    @Published private(set) var presentation = 0
+    private var presented = 0
+    private var finishedLaunching = false
+    private var closeInitialSettings = false
     let driverSession = DriverSession()
+    let jobModel = PrintJobModel()
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        incoming = urls.first { $0.isFileURL && $0.pathExtension.lowercased() == "pdf" }
+        guard !urls.isEmpty else { return }
+        if !finishedLaunching { closeInitialSettings = true }
+        jobModel.acceptIncoming(urls)
+        presentation += 1
+    }
+
+    func takePresentation(_ request: Int) -> Bool {
+        guard request == presentation, request > presented else { return false }
+        presented = request
+        return true
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) { finishedLaunching = true }
+
+    func takeInitialSettingsDismissal() -> Bool {
+        guard closeInitialSettings else { return false }
+        closeInitialSettings = false
+        return true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-
 }
 
 @MainActor
 struct OpenPrintWorkflow: ViewModifier {
     @ObservedObject var workflow: PrintWorkflowDelegate
-    let model: PrintJobModel
+    var closesInitialSettings = false
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
 
     func body(content: Content) -> some View {
-        content.onReceive(workflow.$incoming) { url in
-            guard let url else { return }
-            model.select(url, keepLocalCopy: true)
-            openWindow(id: "print-job")
-            Task { if workflow.incoming == url { workflow.incoming = nil } }
-        }
+        let request = workflow.presentation
+        content
+            .task(id: request) {
+                if workflow.takePresentation(request) { openWindow(id: "print-job") }
+            }
+            .onAppear {
+                if closesInitialSettings && workflow.takeInitialSettingsDismissal() {
+                    dismissWindow(id: "print-settings")
+                }
+            }
     }
 }
 
@@ -89,7 +114,9 @@ struct JobPaper: Hashable {
 }
 
 enum NativePrintQueue {
-    static let name = "Lenovo_M1520D_Native"
+    private static let test = Bundle.main.bundleIdentifier == "io.github.m1520d.settings.install-test"
+    static let name = test ? "Lenovo_M1520D_Install_Test" : "Lenovo_M1520D_Native"
+    static let title = test ? "Lenovo M1520D Install Test" : "Lenovo M1520D (Native)"
 
     static func isConfigured() async throws -> Bool {
         let route = try await runSettingsCommand(URL(fileURLWithPath: "/usr/bin/lpstat"), arguments: ["-v", name])
@@ -114,7 +141,9 @@ final class PrintJobModel: ObservableObject {
     @Published var tone = ToneSettings()
     @Published private(set) var busy = false
     @Published private(set) var message = ""
+    @Published private(set) var pendingCount = 0
     private var workspace: TemporaryWorkspace?
+    private var incoming: [(URL, TemporaryWorkspace)] = []
 
     var papers: [JobPaper] {
         JobPaper.sizes.contains(documentPaper) ? JobPaper.sizes : [documentPaper] + JobPaper.sizes
@@ -130,29 +159,47 @@ final class PrintJobModel: ObservableObject {
         if picker.runModal() == .OK, let url = picker.url { select(url) }
     }
 
-    func select(_ url: URL, keepLocalCopy: Bool = false) {
+    func acceptIncoming(_ urls: [URL]) {
+        for url in urls where url.isFileURL {
+            do {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard let document = PDFDocument(url: url), !document.isLocked, document.pageCount > 0 else {
+                    message = "无法打开传入的 PDF。请检查文件是否完整、是否需要密码。"
+                    continue
+                }
+                let temporary = try TemporaryWorkspace(prefix: "M1520D-print")
+                let name = url.lastPathComponent
+                let saved = temporary.directory.appendingPathComponent(name)
+                try FileManager.default.copyItem(at: url.resolvingSymlinksInPath(), to: saved)
+                incoming.append((saved, temporary))
+            } catch {
+                message = "无法保留打印窗口传来的 PDF。\(error.localizedDescription)"
+            }
+        }
+        pendingCount = incoming.count
+        if file == nil { openNext() }
+    }
+
+    func openNext() {
+        guard !busy, !incoming.isEmpty else { return }
+        let (url, temporary) = incoming.removeFirst()
+        pendingCount = incoming.count
+        select(url, temporary: temporary)
+    }
+
+    func select(_ url: URL) { select(url, temporary: nil) }
+
+    private func select(_ url: URL, temporary: TemporaryWorkspace?) {
         guard !busy else { return }
-        clearDocument()
         guard let document = PDFDocument(url: url), !document.isLocked, document.pageCount > 0 else {
             message = "无法打开此 PDF。请检查文件是否完整、是否需要密码。"
             return
         }
-        if keepLocalCopy {
-            do {
-                let temporary = try TemporaryWorkspace(prefix: "M1520D-print")
-                let saved = temporary.directory.appendingPathComponent(url.lastPathComponent)
-                try FileManager.default.copyItem(at: url, to: saved)
-                file = saved
-                workspace = temporary
-                previewDocument = PDFDocument(url: saved)
-            } catch {
-                message = "无法保留打印窗口传来的 PDF。\(error.localizedDescription)"
-                return
-            }
-        } else {
-            file = url
-            previewDocument = document
-        }
+        clearDocument()
+        file = url
+        workspace = temporary
+        previewDocument = document
         documentPaper = JobPaper.forDocument(document)
         paper = documentPaper
         stock = "Stationery"
@@ -169,8 +216,33 @@ final class PrintJobModel: ObservableObject {
 
     func submit() async {
         guard let file, !busy else { return }
+        guard canDuplex || sides == "one-sided" else {
+            message = "当前纸张不支持自动双面。请改用 A4 或 Letter 普通纸、再生纸，或选择单面。"
+            return
+        }
+        guard let document = PDFDocument(url: file), !document.isLocked else {
+            message = "无法读取要打印的 PDF。"
+            return
+        }
+        guard document.allowsPrinting else {
+            message = "此 PDF 不允许打印。"
+            return
+        }
+        // On macOS, PDFKit and Core Graphics may both report unrestricted DPI
+        // for an encrypted PDF whose permission flags allow only basic printing.
+        guard !document.isEncrypted || document.permissionsStatus == .owner else {
+            message = "此 PDF 受权限保护。请从阅读器使用 macOS 系统打印窗口。"
+            return
+        }
         busy = true
-        defer { busy = false }
+        defer {
+            busy = false
+            if self.file == nil && pendingCount > 0 {
+                let completion = message
+                openNext()
+                message = [completion, message].filter { !$0.isEmpty }.joined(separator: " ")
+            }
+        }
         let values = [toner.rawValue, rotate.rawValue, skipBlank.rawValue, overrideTone ? 1 : 0,
                       tone.darkness, tone.low, tone.middle, tone.high]
         let suffix = " [M1520D/1:" + values.map(String.init).joined(separator: ",") + "]"
@@ -186,28 +258,32 @@ final class PrintJobModel: ObservableObject {
                 message = "找不到本机 M1520D 打印队列。请检查驱动安装。"
                 return
             }
-            let effectiveSides = canDuplex ? sides : "one-sided"
+            let effectiveSides = sides
             var submittedFile = file
             var removed = 0
+            var rewriteWarning = ""
             var printWorkspace: TemporaryWorkspace?
             defer { withExtendedLifetime(printWorkspace) {} }
             if effectiveSides == "one-sided", await skipBlankBeforeSubmitting() {
-                let temporary = try TemporaryWorkspace(prefix: "M1520D-print")
-                let filtered = temporary.directory.appendingPathComponent("document.pdf")
-                let result = try await Task.detached(priority: .userInitiated) {
-                    try BlankPDFPages.removeConfirmedBlanks(from: file, to: filtered)
-                }.value
-                switch result {
-                case .unchanged:
-                    break
-                case .removed(let pages):
-                    submittedFile = filtered
-                    removed = pages
-                    printWorkspace = temporary
-                case .allBlank:
-                    message = "已跳过全部空白页。"
-                    clearDocument()
-                    return
+                do {
+                    let temporary = try TemporaryWorkspace(prefix: "M1520D-print")
+                    let filtered = temporary.directory.appendingPathComponent("document.pdf")
+                    let result = try await Task.detached(priority: .userInitiated) {
+                        try BlankPDFPages.removeConfirmedBlanks(from: file, to: filtered)
+                    }.value
+                    switch result {
+                    case .unchanged: break
+                    case .removed(let pages):
+                        submittedFile = filtered
+                        removed = pages
+                        printWorkspace = temporary
+                    case .allBlank:
+                        message = "已跳过全部空白页。"
+                        clearDocument()
+                        return
+                    }
+                } catch {
+                    rewriteWarning = "无法重写空白页，已提交原 PDF。 "
                 }
             }
             let reply = try await runSettingsCommand(URL(fileURLWithPath: "/usr/bin/lp"), arguments: [
@@ -216,7 +292,7 @@ final class PrintJobModel: ObservableObject {
                 "-o", "sides=\(effectiveSides)", submittedFile.path,
             ])
             let skipped = removed > 0 ? "已跳过 \(removed) 页空白。 " : ""
-            message = skipped + "已提交到打印队列。\(reply)"
+            message = rewriteWarning + skipped + "已提交到打印队列。\(reply)"
             clearDocument()
         } catch {
             message = "无法提交打印。\(error.localizedDescription)"
@@ -291,6 +367,10 @@ struct PrintJobView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    if model.pendingCount > 0 {
+                        Button("下一份（\(model.pendingCount)）") { model.openNext() }
+                            .disabled(model.busy)
+                    }
                     Button("更换 PDF…") { model.choosePDF() }
                         .disabled(model.busy)
                 }
@@ -298,7 +378,7 @@ struct PrintJobView: View {
                 .background(.bar)
 
                 Divider()
-                PrintPDFPreview(document: document)
+                PrintPDFPreview(url: file, pageCount: document.pageCount)
                     .id(ObjectIdentifier(document))
             }
         } else {
@@ -316,7 +396,7 @@ struct PrintJobView: View {
     private var printOptions: some View {
         Form {
             Section("打印选项") {
-                LabeledContent("打印机", value: "Lenovo M1520D (Native)")
+                LabeledContent("打印机", value: NativePrintQueue.title)
                 CopiesStepper(copies: $model.copies)
                 Picker("纸张大小", selection: $model.paper) {
                     ForEach(model.papers, id: \.self) { Text($0.title).tag($0) }
@@ -389,19 +469,20 @@ struct CopiesStepper: View {
 }
 
 private struct PrintPDFPreview: View {
-    let document: PDFDocument
+    let url: URL
+    let pageCount: Int
     @StateObject private var page = Page()
 
     private final class Page: ObservableObject {
         @Published var index = 0
-        @Published var thumbnail: NSImage?
+        @Published var thumbnail: CGImage?
     }
 
     var body: some View {
         VStack(spacing: 12) {
             GeometryReader { available in
                 if let thumbnail = page.thumbnail {
-                    Image(nsImage: thumbnail)
+                    Image(decorative: thumbnail, scale: 1)
                         .resizable()
                         .scaledToFit()
                         .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
@@ -409,24 +490,41 @@ private struct PrintPDFPreview: View {
                         .accessibilityLabel("PDF 第 \(page.index + 1) 页预览")
                 }
             }
-            if document.pageCount > 1 {
+            if pageCount > 1 {
                 HStack(spacing: 12) {
                     Button { page.index -= 1 } label: { Label("上一页", systemImage: "chevron.left") }
                         .disabled(page.index == 0)
-                    Text("\(page.index + 1) / \(document.pageCount)")
+                    Text("\(page.index + 1) / \(pageCount)")
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                     Button { page.index += 1 } label: { Label("下一页", systemImage: "chevron.right") }
-                        .disabled(page.index + 1 == document.pageCount)
+                        .disabled(page.index + 1 == pageCount)
                 }
                 .labelStyle(.iconOnly)
             }
         }
         .padding(16)
         .task(id: page.index) {
-            page.thumbnail = document.page(at: page.index)?.thumbnail(
-                of: CGSize(width: 1050, height: 1400), for: .cropBox
-            )
+            page.thumbnail = nil
+            let index = page.index
+            let render = Task.detached(priority: .userInitiated) { PDFPreviewImage.render(url: url, index: index, size: CGSize(width: 1050, height: 1400)) }
+            let image = await withTaskCancellationHandler {
+                await render.value
+            } onCancel: {
+                render.cancel()
+            }
+            if !Task.isCancelled, page.index == index { page.thumbnail = image }
+        }
+    }
+
+}
+
+enum PDFPreviewImage {
+    static func render(url: URL, index: Int, size: CGSize, box: PDFDisplayBox = .cropBox) -> CGImage? {
+        guard !Task.isCancelled, let pdf = PDFDocument(url: url), let page = pdf.page(at: index) else { return nil }
+        return withExtendedLifetime(pdf) {
+            let image = page.thumbnail(of: size, for: box)
+            return image.cgImage(forProposedRect: nil, context: nil, hints: nil)
         }
     }
 }

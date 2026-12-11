@@ -1,0 +1,12 @@
+--- a/pappl/job.c
++++ b/pappl/job.c
+@@ -78,7 +78,8 @@
+   _papplRWLockWrite(printer);
+ 
+-  if (printer->max_active_jobs > 0 && (int)cupsArrayGetCount(printer->active_jobs) >= printer->max_active_jobs)
++  // Persisted jobs already occupied a slot when they were accepted.
++  if (!job_id && printer->max_active_jobs > 0 && (int)cupsArrayGetCount(printer->active_jobs) >= printer->max_active_jobs)
+   {
+     _papplRWUnlock(printer);
+     return (NULL);
+   }

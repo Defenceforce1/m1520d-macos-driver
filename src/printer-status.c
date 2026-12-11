@@ -14,6 +14,7 @@ enum {
     LAST_JAM = 0xc0,
     COVER_OPEN = 0xc1,
     TONER_MISSING = 0xc5,
+    SCANNER_HOME = 0xe5,
 };
 
 static pappl_preason_t device_reason(unsigned state)
@@ -30,21 +31,22 @@ static pappl_preason_t device_reason(unsigned state)
     case 0x81: return PAPPL_PREASON_TONER_LOW;
     case 0x86: return PAPPL_PREASON_MARKER_SUPPLY_LOW;    // Drum nearing end of life.
     case 0xcc: return PAPPL_PREASON_MARKER_SUPPLY_EMPTY;  // Drum end of life.
-    case 0xe5: return PAPPL_PREASON_OTHER;               // Scanner could not find home position.
+    case SCANNER_HOME: return PAPPL_PREASON_OTHER;               // Scanner could not find home position.
     case COVER_OPEN: return PAPPL_PREASON_COVER_OPEN;
     case TONER_MISSING: return PAPPL_PREASON_MARKER_SUPPLY_EMPTY;
     default: return PAPPL_PREASON_NONE;
     }
 }
 
-void m1520d_decode_device_id(m1520d_printer_status_t *status, const unsigned char *reply, size_t count)
+m1520d_device_id_result_t m1520d_decode_device_id(m1520d_printer_status_t *status,
+    const unsigned char *reply, size_t count)
 {
     if (count < 2 || count > M1520D_DEVICE_ID_SIZE)
-        return;
+        return M1520D_INVALID_DEVICE_ID;
     // The device ID starts with a big-endian byte count including the prefix.
     size_t size = (size_t)reply[0] << 8 | reply[1];
-    if (size < 2 || size > count || memchr(reply + 2, '\0', size - 2) != NULL)
-        return;
+    if (size <= 2 || size > count || memchr(reply + 2, '\0', size - 2) != NULL)
+        return M1520D_INVALID_DEVICE_ID;
 
     char fields[M1520D_DEVICE_ID_SIZE];
     memcpy(fields, reply + 2, size - 2);
@@ -61,14 +63,15 @@ void m1520d_decode_device_id(m1520d_printer_status_t *status, const unsigned cha
         size_t padding = encoded_size - valid;
         if (encoded_size < 16 || encoded_size % 4 != 0 || padding > 2 ||
             strspn(encoded + valid, "=") != padding)
-            return;
+            return M1520D_INVALID_DEVICE_ID;
 
         unsigned char payload[M1520D_DEVICE_ID_SIZE];
         int payload_size = sizeof(payload);
         if (httpDecode64_2((char *)payload, &payload_size, encoded) == NULL || payload_size <= STATE_OFFSET)
-            return;
+            return M1520D_INVALID_DEVICE_ID;
 
         unsigned state = payload[STATE_OFFSET];
+        status->scanner_home_fault = state == SCANNER_HOME;
         unsigned toner = payload[TONER_OFFSET];
         status->toner_percent = toner <= 100 && state != TONER_MISSING ? (int)toner : -1;
         // The OEM status utility reads DrumStatusLifeRemain and TotalCounter here.
@@ -87,6 +90,16 @@ void m1520d_decode_device_id(m1520d_printer_status_t *status, const unsigned cha
             status->reasons &= ~PAPPL_PREASON_OTHER;
             status->reasons |= reason;
         }
-        return;
+        return M1520D_DEVICE_ID_WITH_STATUS;
     }
+    return M1520D_DEVICE_ID_ONLY;
+}
+
+bool m1520d_status_can_start(const m1520d_printer_status_t *status)
+{
+    const pappl_preason_t blocking = PAPPL_PREASON_OFFLINE | PAPPL_PREASON_MEDIA_EMPTY |
+        PAPPL_PREASON_MEDIA_NEEDED | PAPPL_PREASON_COVER_OPEN | PAPPL_PREASON_MEDIA_JAM |
+        PAPPL_PREASON_TONER_EMPTY | PAPPL_PREASON_MARKER_SUPPLY_EMPTY;
+    return status->readiness_known && !(status->reasons & blocking) &&
+        (!(status->reasons & PAPPL_PREASON_OTHER) || status->scanner_home_fault);
 }

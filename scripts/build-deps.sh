@@ -49,7 +49,7 @@ if [ ! -d "$DEPS/pappl" ]; then
 fi
 [ "$(git -C "$DEPS/pappl" rev-parse HEAD)" = '33e5c2fd340d4b65631e60df235ae744551df8d5' ]
 newest_first=
-for patch in pappl-listener.patch pappl-bonjour.patch pappl-raster.patch pappl-tone.patch pappl-spool-raster.patch pappl-custom-media.patch pappl-queue-recovery.patch pappl-impression-count.patch pappl-activation.patch; do
+for patch in pappl-listener.patch pappl-bonjour.patch pappl-raster.patch pappl-tone.patch pappl-spool-raster.patch pappl-custom-media.patch pappl-queue-recovery.patch pappl-impression-count.patch pappl-activation.patch pappl-restore-admission.patch pappl-validate-media.patch pappl-copy-limit.patch; do
     newest_first="$patch $newest_first"
 done
 # The patches are applied as an ordered series. Newer patches can change the
@@ -61,6 +61,10 @@ for patch in $newest_first; do
     fi
     pending="$patch $pending"
 done
+rebuild_marker="$DEPS/pappl/.m1520d-clean-rebuild"
+if [ -n "$pending" ]; then
+    touch "$rebuild_marker"
+fi
 for patch in $pending; do
     git -C "$DEPS/pappl" apply "$ROOT/scripts/$patch"
 done
@@ -69,4 +73,6 @@ done
      PKGCONFIG="$ROOT/scripts/pkg-config-openssl" ./configure --disable-libusb \
          --disable-libjpeg --disable-libpng --enable-static --disable-shared --with-tls=openssl
  fi
- make -C pappl -j "$NPROC" libpappl.a)
+ if [ -f "$rebuild_marker" ]; then make -C pappl clean; fi
+ make -C pappl -j "$NPROC" libpappl.a
+ if [ -f "$rebuild_marker" ]; then rm "$rebuild_marker"; fi)

@@ -70,7 +70,7 @@ build/m1520d-capture: src/scan/capture.c $(USB_LIBRARY)
 	mkdir -p build
 	$(CC) $(CFLAGS) -I'$(USB)/libusb' $< '$(USB_LIBRARY)' $(USB_FRAMEWORKS) -o $@
 
-build/m1520d-scan-service: src/scan/HTTPServer.swift src/scan/ActivatedHTTPServer.swift src/scan/ScanRaster.swift src/scan/main.swift
+build/m1520d-scan-service: src/scan/HTTPServer.swift src/scan/ActivatedHTTPServer.swift src/scan/ScanRaster.swift src/scan/ScanService.swift src/scan/main.swift
 	mkdir -p build
 	xcrun swiftc -swift-version 5 -module-cache-path build/swift-module-cache -O \
 	    -target arm64-apple-macosx$(TARGET) $^ -o $@
@@ -136,3 +136,36 @@ $(SETTINGS_APP)/Contents/_CodeSignature/CodeResources: $(SETTINGS_SOURCES) $(SET
 	install -m 755 build/m1520d-printer '$(SETTINGS_APP)/Contents/Helpers/m1520d-printer'
 	install -m 755 build/m1520d-scan-service '$(SETTINGS_APP)/Contents/Helpers/m1520d-scan-service'
 	/usr/bin/codesign --force --sign - '$(SETTINGS_APP)'
+
+.PHONY: test-scan-retention
+test-scan-retention: build/test-scan-retention
+	./build/test-scan-retention
+
+build/test-scan-retention: tests/test_scan_retention.swift src/scan/HTTPServer.swift src/scan/ScanRaster.swift src/scan/ScanService.swift
+	mkdir -p build
+	xcrun swiftc -swift-version 5 -module-cache-path build/swift-module-cache -O \
+	    -target arm64-apple-macosx$(TARGET) $^ -o $@
+
+.PHONY: test-scan-export
+test-scan-export: build/test-scan-export
+	./build/test-scan-export
+
+build/test-scan-export: tests/test_scan_export.swift src/scan/ScanRaster.swift src/settings/MultiPageScan.swift
+	mkdir -p build
+	xcrun swiftc -swift-version 5 -module-cache-path build/swift-module-cache -O \
+	    -target arm64-apple-macosx$(TARGET) $^ -o $@
+
+.PHONY: test-ipp-recovery
+test-ipp-recovery: build/test-ipp-server build/test-ipp-raster
+	python3 tests/test_ipp_recovery.py
+
+build/test-ipp-server: tests/ipp_mock_main.c tests/fake_libusb.c $(SOURCES) $(ENCODER_HEADERS) $(USB_STATUS_HEADERS) $(LIBRARIES)
+	mkdir -p build
+	$(CC) $(CFLAGS) -Isrc -I'$(PAPPL)' -I'$(USB)/libusb' -Ivendor/jbig \
+	    tests/ipp_mock_main.c tests/fake_libusb.c $(filter-out src/main.c,$(SOURCES)) \
+	    '$(PAPPL)/pappl/libpappl.a' '$(SSL)/libssl.a' '$(SSL)/libcrypto.a' \
+	    -lcups -lpam -lz $(FRAMEWORKS) -o $@
+
+build/test-ipp-raster: tests/ipp_raster_fixture.c
+	mkdir -p build
+	$(CC) $(CFLAGS) $< -lcups -o $@

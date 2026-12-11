@@ -32,7 +32,9 @@ static int maintenance(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    alarm(13);
+    // Setting sleep can take three exchanges of up to 6.75 seconds each.
+    // Reserve additional time for opening and closing the USB interface.
+    alarm(26);
     int result = m1520d_usb_maintenance(command, minutes);
     alarm(0);
     if (result < 0) {

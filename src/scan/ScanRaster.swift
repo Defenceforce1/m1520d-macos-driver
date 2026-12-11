@@ -66,18 +66,17 @@ struct ScanRegion {
     }
 }
 
-private func blackAndWhiteImage(pixels: Data, region: ScanRegion, headerBytes: Int) -> CGImage? {
+private func blackAndWhiteImage(pixels: Data, region: ScanRegion) -> CGImage? {
     let rect = region.imageRect
     let width = Int(rect.width), height = Int(rect.height) * region.rowRepeat
     let stride = (width + 7) / 8
-    let offset = headerBytes + Int(rect.minY) * region.imageWidth + Int(rect.minX)
     var bitmap = Data(count: stride * height)
     bitmap.withUnsafeMutableBytes { destination in
         pixels.withUnsafeBytes { source in
             let gray = source.bindMemory(to: UInt8.self)
             let mono = destination.bindMemory(to: UInt8.self)
             for y in 0..<height {
-                let row = offset + y / region.rowRepeat * region.imageWidth
+                let row = y / region.rowRepeat * width
                 for x in 0..<width where gray[row + x] >= region.threshold {
                     mono[y * stride + x / 8] |= 0x80 >> (x % 8)
                 }
@@ -90,32 +89,142 @@ private func blackAndWhiteImage(pixels: Data, region: ScanRegion, headerBytes: I
                    shouldInterpolate: false, intent: .defaultIntent)
 }
 
-private func squarePixelImage(pixels: Data, region: ScanRegion, headerBytes: Int) -> CGImage? {
-    let rect = region.imageRect
-    let width = Int(rect.width), height = Int(rect.height) * region.rowRepeat
-    let channels = region.mode.channels
-    let inputStride = region.imageWidth * channels, outputStride = width * channels
-    let offset = headerBytes + Int(rect.minY) * inputStride + Int(rect.minX) * channels
-    var output = Data(count: outputStride * height)
-    output.withUnsafeMutableBytes { destination in
-        pixels.withUnsafeBytes { source in
-            guard let start = source.baseAddress, let target = destination.baseAddress else { return }
-            for row in 0..<height {
-                target.advanced(by: row * outputStride)
-                    .copyMemory(from: start.advanced(by: offset + row / region.rowRepeat * inputStride),
-                                byteCount: outputStride)
+// A sequential provider lets ImageIO consume the repeated rows without
+// materializing the full square-pixel raster.
+private final class ScanRows {
+    private let pixels: Data
+    private let stride: Int
+    private let rowRepeat: Int
+    private let byteCount: Int
+    private let lock = NSLock()
+    private var position = 0
+
+    init(pixels: Data, region: ScanRegion) {
+        self.pixels = pixels
+        stride = Int(region.imageRect.width) * region.mode.channels
+        rowRepeat = region.rowRepeat
+        byteCount = pixels.count * rowRepeat
+    }
+
+    func read(into buffer: UnsafeMutableRawPointer, count: Int) -> Int {
+        lock.withLock {
+            let length = min(count, byteCount - position)
+            guard length > 0 else { return 0 }
+            return pixels.withUnsafeBytes { source in
+                guard let start = source.baseAddress else { return 0 }
+                var copied = 0
+                while copied < length {
+                    let column = position % stride
+                    let row = position / stride / rowRepeat
+                    let chunk = min(length - copied, stride - column)
+                    (buffer + copied).copyMemory(from: start + row * stride + column, byteCount: chunk)
+                    position += chunk
+                    copied += chunk
+                }
+                return length
             }
         }
     }
-    guard let provider = CGDataProvider(data: output as CFData), let space = region.mode.colorSpace else { return nil }
-    return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: channels * 8,
-                   bytesPerRow: outputStride, space: space, bitmapInfo: [], provider: provider,
-                   decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+
+    func skip(_ count: off_t) -> off_t {
+        lock.withLock {
+            guard count > 0 else { return 0 }
+            let moved = min(count, off_t(byteCount - position))
+            position += Int(moved)
+            return moved
+        }
+    }
+
+    func rewind() {
+        lock.withLock { position = 0 }
+    }
+}
+
+private func repeatedProvider(pixels: Data, region: ScanRegion) -> CGDataProvider? {
+    let info = Unmanaged.passRetained(ScanRows(pixels: pixels, region: region))
+    var callbacks = CGDataProviderSequentialCallbacks(
+        version: 0,
+        getBytes: { info, buffer, count in
+            guard let info else { return 0 }
+            return Unmanaged<ScanRows>.fromOpaque(info).takeUnretainedValue().read(into: buffer, count: count)
+        },
+        skipForward: { info, count in
+            guard let info else { return 0 }
+            return Unmanaged<ScanRows>.fromOpaque(info).takeUnretainedValue().skip(count)
+        },
+        rewind: { info in
+            if let info { Unmanaged<ScanRows>.fromOpaque(info).takeUnretainedValue().rewind() }
+        },
+        releaseInfo: { info in
+            if let info { Unmanaged<ScanRows>.fromOpaque(info).release() }
+        }
+    )
+    guard let provider = CGDataProvider(sequentialInfo: info.toOpaque(), callbacks: &callbacks) else {
+        info.release()
+        return nil
+    }
+    return provider
+}
+
+private struct ScanPixels {
+    let header: Data
+    let inputStride: Int
+    let outputStride: Int
+    let firstRow: Int
+    let rowEnd: Int
+    let firstColumn: Int
+    let limit: Int
+    var readCount = 0
+    var actualHeader = Data()
+    var pixels = Data()
+
+    init(region: ScanRegion) {
+        header = Data("\(region.mode.netpbmMagic)\n\(region.imageWidth) \(region.imageHeight)\n255\n".utf8)
+        inputStride = region.imageWidth * region.mode.channels
+        outputStride = Int(region.imageRect.width) * region.mode.channels
+        firstRow = Int(region.imageRect.minY)
+        rowEnd = Int(region.imageRect.maxY)
+        firstColumn = Int(region.imageRect.minX) * region.mode.channels
+        limit = header.count + inputStride * region.imageHeight
+        pixels.reserveCapacity(outputStride * (rowEnd - firstRow))
+    }
+
+    mutating func append(_ buffer: ArraySlice<UInt8>) throws {
+        let start = readCount
+        guard buffer.count <= limit - start else { throw POSIXError(.EOVERFLOW) }
+        readCount += buffer.count
+        if start < header.count {
+            actualHeader.append(contentsOf: buffer.prefix(header.count - start))
+        }
+
+        let first = header.count + firstRow * inputStride
+        let last = header.count + rowEnd * inputStride
+        var position = max(first, start)
+        let end = min(last, readCount)
+        guard position < end else { return }
+        if inputStride == outputStride {
+            pixels.append(contentsOf: buffer[(position - start)..<(end - start)])
+            return
+        }
+
+        while position < end {
+            let column = (position - header.count) % inputStride
+            let row = position - column
+            let left = max(position, row + firstColumn)
+            let right = min(end, row + firstColumn + outputStride)
+            if left < right { pixels.append(contentsOf: buffer[(left - start)..<(right - start)]) }
+            position = row + inputStride
+        }
+    }
+
+    var isValid: Bool {
+        readCount == limit && actualHeader == header && pixels.count == outputStride * (rowEnd - firstRow)
+    }
 }
 
 private func readScanOutput(_ input: FileHandle, from process: Process,
-                            shouldCancel: () -> Bool) throws -> Data {
-    var pixels = Data()
+                            region: ScanRegion, shouldCancel: () -> Bool) throws -> ScanPixels {
+    var raster = ScanPixels(region: region)
     var buffer = [UInt8](repeating: 0, count: 64 * 1024)
     var fd = pollfd(fd: input.fileDescriptor, events: Int16(POLLIN), revents: 0)
     var nextCheck = DispatchTime.now() + .milliseconds(300)
@@ -125,6 +234,7 @@ private func readScanOutput(_ input: FileHandle, from process: Process,
             nextCheck = .now() + .milliseconds(300)
             if shouldCancel() {
                 canceled = true
+                raster.pixels = Data()
                 if process.isRunning { process.terminate() }
             }
         }
@@ -135,10 +245,10 @@ private func readScanOutput(_ input: FileHandle, from process: Process,
         if count == 0 { break }
         if count < 0 && errno == EINTR { continue }
         guard count > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        if !canceled { pixels.append(contentsOf: buffer.prefix(count)) }
+        if !canceled { try raster.append(buffer.prefix(count)) }
     }
     if canceled || shouldCancel() { throw CancellationError() }
-    return pixels
+    return raster
 }
 
 func capture(region: ScanRegion, binary: URL, shouldCancel: (() -> Bool)? = nil) throws -> Data {
@@ -151,13 +261,9 @@ func capture(region: ScanRegion, binary: URL, shouldCancel: (() -> Bool)? = nil)
     process.standardError = FileHandle.standardError
     try process.run()
     let input = output.fileHandleForReading
-    let pixels: Data
+    let raster: ScanPixels
     do {
-        if let shouldCancel {
-            pixels = try readScanOutput(input, from: process, shouldCancel: shouldCancel)
-        } else {
-            pixels = input.readDataToEndOfFile()
-        }
+        raster = try readScanOutput(input, from: process, region: region, shouldCancel: shouldCancel ?? { false })
     } catch {
         if !(error is CancellationError) && process.isRunning { process.terminate() }
         try? input.close()
@@ -165,30 +271,40 @@ func capture(region: ScanRegion, binary: URL, shouldCancel: (() -> Bool)? = nil)
         throw error
     }
     process.waitUntilExit()
-    let header = Data("\(region.mode.netpbmMagic)\n\(region.imageWidth) \(region.imageHeight)\n255\n".utf8)
-    let rowBytes = region.imageWidth * region.mode.channels
     guard process.terminationStatus == 0 else {
         throw NSError(domain: "M1520D USB capture", code: Int(process.terminationStatus))
     }
-    guard pixels.count == header.count + rowBytes * region.imageHeight, pixels.starts(with: header) else {
-        throw NSError(domain: "M1520D scan", code: 1)
-    }
-    let image: CGImage?
+    guard raster.isValid else { throw NSError(domain: "M1520D scan", code: 1) }
+    if shouldCancel?() == true { throw CancellationError() }
+    let encoded: Data
     if region.mode == .blackAndWhite {
-        image = blackAndWhiteImage(pixels: pixels, region: region, headerBytes: header.count)
+        encoded = try encodeScanImage(blackAndWhiteImage(pixels: raster.pixels, region: region), region: region)
     } else if region.rowRepeat > 1 {
-        // Image Capture asks for square pixels. Reuse each hardware row to preserve physical size.
-        image = squarePixelImage(pixels: pixels, region: region, headerBytes: header.count)
-    } else if let provider = CGDataProvider(data: Data(pixels.dropFirst(header.count)) as CFData),
-              let space = region.mode.colorSpace {
-        let flatbed = CGImage(width: region.imageWidth, height: region.imageHeight, bitsPerComponent: 8,
-                              bitsPerPixel: region.mode.channels * 8, bytesPerRow: rowBytes, space: space,
-                              bitmapInfo: [], provider: provider, decode: nil, shouldInterpolate: false,
-                              intent: .defaultIntent)
-        image = flatbed?.cropping(to: region.imageRect)
+        encoded = try encodeScanImage(byteImage(repeatedProvider(pixels: raster.pixels, region: region), region: region),
+                                      region: region)
     } else {
-        image = nil
+        // The image and encoder remain within the lifetime of the borrowed buffer.
+        encoded = try raster.pixels.withUnsafeBytes { bytes in
+            let provider = bytes.baseAddress.flatMap {
+                CGDataProvider(dataInfo: nil, data: $0, size: bytes.count, releaseData: { _, _, _ in })
+            }
+            return try encodeScanImage(byteImage(provider, region: region), region: region)
+        }
     }
+    if shouldCancel?() == true { throw CancellationError() }
+    return encoded
+}
+
+private func byteImage(_ provider: CGDataProvider?, region: ScanRegion) -> CGImage? {
+    guard let provider, let space = region.mode.colorSpace else { return nil }
+    let width = Int(region.imageRect.width)
+    return CGImage(width: width, height: Int(region.imageRect.height) * region.rowRepeat,
+                   bitsPerComponent: 8, bitsPerPixel: region.mode.channels * 8,
+                   bytesPerRow: width * region.mode.channels, space: space, bitmapInfo: [],
+                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+}
+
+private func encodeScanImage(_ image: CGImage?, region: ScanRegion) throws -> Data {
     let outputData = NSMutableData()
     guard let image, let writer = CGImageDestinationCreateWithData(outputData, region.format.typeIdentifier, 1, nil) else {
         throw NSError(domain: "M1520D scan image", code: 2)

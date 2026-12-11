@@ -2,6 +2,7 @@
 #define M1520D_PRINTER_STATUS_H
 
 #include <pappl/pappl.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #define M1520D_DEVICE_ID_SIZE 1024
@@ -11,6 +12,8 @@ typedef struct m1520d_printer_status {
     int toner_percent;  // 0–100, or -1 if unavailable.
     int drum_percent;   // 0–100, or -1 if unavailable.
     int64_t total_pages; // Device lifetime counter, or -1 if unavailable.
+    bool readiness_known;
+    bool scanner_home_fault;
 } m1520d_printer_status_t;
 
 static inline m1520d_printer_status_t m1520d_unknown_status(void)
@@ -19,6 +22,15 @@ static inline m1520d_printer_status_t m1520d_unknown_status(void)
         .toner_percent = -1, .drum_percent = -1, .total_pages = -1};
 }
 
-void m1520d_decode_device_id(m1520d_printer_status_t *status, const unsigned char *reply, size_t count);
+bool m1520d_status_can_start(const m1520d_printer_status_t *status);
+
+typedef enum {
+    M1520D_INVALID_DEVICE_ID,
+    M1520D_DEVICE_ID_ONLY,
+    M1520D_DEVICE_ID_WITH_STATUS,
+} m1520d_device_id_result_t;
+
+m1520d_device_id_result_t m1520d_decode_device_id(m1520d_printer_status_t *status,
+    const unsigned char *reply, size_t count);
 
 #endif

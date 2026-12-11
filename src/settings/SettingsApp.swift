@@ -4,7 +4,6 @@ import SwiftUI
 @main
 struct SettingsApp: App {
     @NSApplicationDelegateAdaptor(PrintWorkflowDelegate.self) private var workflow
-    @StateObject private var jobModel = PrintJobModel()
     @StateObject private var scanModel = MultiPageScanModel(
         binary: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/m1520d-capture")
     )
@@ -14,31 +13,36 @@ struct SettingsApp: App {
 
     var body: some Scene {
         Window("M1520D 设置", id: "print-settings") {
-            if let script = Bundle.main.url(forResource: "setup", withExtension: "sh") {
-                PrintSettingsView(store: SettingsStore(script: script), driverSession: workflow.driverSession)
-                    .modifier(OpenPrintWorkflow(workflow: workflow, model: jobModel))
-                    .onAppear { Task { await workflow.driverSession.start(using: script) } }
-            } else {
-                ContentUnavailableView("无法打开打印设置", systemImage: "exclamationmark.triangle",
-                                       description: Text("请从驱动安装包重新解压此应用。"))
+            Group {
+                if let script = Bundle.main.url(forResource: "setup", withExtension: "sh") {
+                    PrintSettingsView(store: SettingsStore(script: script), driverSession: workflow.driverSession)
+                        .onAppear { Task { await workflow.driverSession.start(using: script) } }
+                } else {
+                    ContentUnavailableView("无法打开打印设置", systemImage: "exclamationmark.triangle",
+                                           description: Text("请从驱动安装包重新解压此应用。"))
+                }
             }
+            .modifier(OpenPrintWorkflow(workflow: workflow))
         }
         .defaultSize(width: 580, height: 675)
 
         Window("M1520D 本次打印", id: "print-job") {
-            PrintJobView(model: jobModel)
+            PrintJobView(model: workflow.jobModel)
+                .modifier(OpenPrintWorkflow(workflow: workflow, closesInitialSettings: true))
         }
         .defaultSize(width: 880, height: 645)
         .defaultLaunchBehavior(.suppressed)
 
         Window("M1520D 复印", id: "copy-job") {
             CopyView(model: copyModel)
+                .modifier(OpenPrintWorkflow(workflow: workflow))
         }
         .defaultSize(width: 535, height: 455)
         .defaultLaunchBehavior(.suppressed)
 
         Window("M1520D 扫描", id: "multipage-scan") {
             MultiPageScanView(model: scanModel)
+                .modifier(OpenPrintWorkflow(workflow: workflow))
         }
         .defaultSize(width: 850, height: 655)
         .defaultLaunchBehavior(.suppressed)

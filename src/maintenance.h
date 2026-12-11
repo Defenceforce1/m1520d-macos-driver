@@ -8,7 +8,7 @@ typedef enum {
     M1520D_RESET_DRUM = 0x1a,
 } m1520d_maintenance_command_t;
 
-// Return the verified sleep setting in minutes, or -1 on failure.
+// Returns verified sleep minutes for sleep commands, zero for resets, or -1 on failure.
 int m1520d_usb_maintenance(m1520d_maintenance_command_t command, unsigned minutes);
 
 #endif

@@ -118,8 +118,6 @@ static void close_usb(pappl_device_t *device)
 
 bool m1520d_usb_wait_for_ready(pappl_job_t *job, pappl_device_t *device)
 {
-    const pappl_preason_t blocking = PAPPL_PREASON_OFFLINE | PAPPL_PREASON_MEDIA_EMPTY | PAPPL_PREASON_MEDIA_NEEDED |
-        PAPPL_PREASON_COVER_OPEN | PAPPL_PREASON_MEDIA_JAM;
     struct connection *usb = papplDeviceGetData(device);
     pappl_printer_t *printer = papplJobGetPrinter(job);
     pappl_system_t *system = papplPrinterGetSystem(printer);
@@ -132,18 +130,19 @@ bool m1520d_usb_wait_for_ready(pappl_job_t *job, pappl_device_t *device)
             if (connect_printer(usb) != LIBUSB_SUCCESS)
                 close_connection(usb);
         }
-        pappl_preason_t reasons = usb->handle != NULL ?
-            m1520d_usb_read_status(usb->handle).reasons : PAPPL_PREASON_OFFLINE;
+        m1520d_printer_status_t status = usb->handle != NULL ?
+            m1520d_usb_read_status(usb->handle) : m1520d_unknown_status();
+        pappl_preason_t reasons = status.reasons;
         if ((previous & M1520D_USB_PRINTER_REASONS) != reasons) {
             papplPrinterSetReasons(printer, reasons, M1520D_USB_PRINTER_REASONS);
             papplSystemAddEvent(system, printer, NULL, PAPPL_EVENT_PRINTER_STATE_CHANGED, NULL);
             previous = reasons;
         }
-        if (!(reasons & blocking))
+        if (m1520d_status_can_start(&status))
             break;
         if (!waiting) {
             papplJobSetReasons(job, PAPPL_JREASON_PRINTER_STOPPED, PAPPL_JREASON_NONE);
-            papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Waiting for paper or the USB printer before sending the job.");
+            papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Waiting for the USB printer to confirm it is ready.");
             waiting = true;
         }
         if (reasons & PAPPL_PREASON_OFFLINE)

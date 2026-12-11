@@ -7,7 +7,8 @@
 
 static int sleep_minutes = 1;
 static unsigned opcode, reads, writes, toner_resets, drum_resets;
-static bool claimed, reject_write, lose_read_reply, wrong_readback;
+static bool claimed, reject_write, lose_read_reply, wrong_readback, preserve_supply;
+static int toner = 25, drum = 50;
 static unsigned char token;
 
 int libusb_init_context(libusb_context **context, const struct libusb_init_option options[], int count)
@@ -47,6 +48,12 @@ int libusb_release_interface(libusb_device_handle *usb, int interface_number)
     return LIBUSB_SUCCESS;
 }
 
+m1520d_printer_status_t m1520d_usb_read_status(libusb_device_handle *usb)
+{
+    assert(usb == (libusb_device_handle *)&token && claimed);
+    return (m1520d_printer_status_t){.toner_percent = toner, .drum_percent = drum};
+}
+
 int libusb_control_transfer(libusb_device_handle *usb, uint8_t type, uint8_t request,
     uint16_t value, uint16_t index, unsigned char *data, uint16_t length, unsigned int timeout)
 {
@@ -69,10 +76,13 @@ int libusb_control_transfer(libusb_device_handle *usb, uint8_t type, uint8_t req
                     sleep_minutes = data[11];
             } else {
                 assert(data[11] == 0 && (opcode == 0x19 || opcode == 0x1a));
-                if (opcode == 0x19)
+                if (opcode == 0x19) {
                     ++toner_resets;
-                else
+                    if (!reject_write && !preserve_supply) toner = 100;
+                } else {
                     ++drum_resets;
+                    if (!reject_write && !preserve_supply) drum = 100;
+                }
             }
         }
         return length;
@@ -97,18 +107,26 @@ int main(void)
     assert(m1520d_usb_maintenance(M1520D_READ_SLEEP, 0) == 1);
     assert(m1520d_usb_maintenance(M1520D_WRITE_SLEEP, 12) == 12);
     assert(reads == 3 && writes == 1 && sleep_minutes == 12);
-    assert(m1520d_usb_maintenance(M1520D_RESET_TONER, 0) == 12);
-    assert(m1520d_usb_maintenance(M1520D_RESET_DRUM, 0) == 12);
-    assert(toner_resets == 1 && drum_resets == 1);
+    lose_read_reply = true;
+    assert(m1520d_usb_maintenance(M1520D_RESET_TONER, 0) == 0);
+    assert(toner == 100 && drum == 50);
+    assert(m1520d_usb_maintenance(M1520D_RESET_DRUM, 0) == 0);
+    assert(toner_resets == 1 && drum_resets == 1 && drum == 100 && reads == 3);
+    lose_read_reply = false;
     reject_write = true;
     assert(m1520d_usb_maintenance(M1520D_WRITE_SLEEP, 22) == -1);
     assert(writes == 4 && sleep_minutes == 12);
     reject_write = false;
     wrong_readback = true;
     assert(m1520d_usb_maintenance(M1520D_WRITE_SLEEP, 20) == -1 && writes == 5);
-    lose_read_reply = true;
+    drum = -1;
     assert(m1520d_usb_maintenance(M1520D_RESET_DRUM, 0) == -1);
     assert(writes == 5 && drum_resets == 1);
+    toner = 40;
+    preserve_supply = true;
+    assert(m1520d_usb_maintenance(M1520D_RESET_TONER, 0) == -1);
+    assert(writes == 6 && toner_resets == 2 && toner == 40);
+    assert(m1520d_usb_maintenance(M1520D_WRITE_SLEEP, 31) == -1 && writes == 6);
     puts("Sleep readback, individual consumable resets, rejected writes and unsupported devices: OK");
     return 0;
 }

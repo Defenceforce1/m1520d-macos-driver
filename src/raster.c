@@ -95,35 +95,63 @@ bool m1520d_raster_line(struct raster_job *state, const cups_page_header2_t *hea
     return true;
 }
 
+static unsigned char reverse_byte(unsigned char value)
+{
+    value = (unsigned char)((value >> 4) | (value << 4));
+    value = (unsigned char)(((value & 0x33u) << 2) | ((value & 0xccu) >> 2));
+    return (unsigned char)(((value & 0x55u) << 1) | ((value & 0xaau) >> 1));
+}
+
 void m1520d_raster_rotate(struct raster_job *state)
 {
     // Rotate only the printable rectangle, excluding the engine's padded columns.
     unsigned width = state->printable_width;
     unsigned height = state->media.raster_height;
     unsigned stride = state->stride;
-    for (size_t index = 0; index < (size_t)width * height / 2; ++index) {
-        unsigned x = (unsigned)(index % width);
-        unsigned y = (unsigned)(index / width);
-        unsigned opposite_x = width - 1 - x;
-        unsigned opposite_y = height - 1 - y;
-        unsigned char *first = state->bitmap + (size_t)y * stride + x / 8;
-        unsigned char *last = state->bitmap + (size_t)opposite_y * stride + opposite_x / 8;
-        unsigned char a = (unsigned char)(0x80u >> (x % 8));
-        unsigned char b = (unsigned char)(0x80u >> (opposite_x % 8));
-        if (!!(*first & a) != !!(*last & b)) {
-            *first ^= a;
-            *last ^= b;
+    if (width % 8 == 0) {
+        const unsigned bytes = width / 8;
+        for (unsigned y = 0; y < (height + 1) / 2; ++y) {
+            unsigned char *first = state->bitmap + (size_t)y * stride;
+            unsigned char *last = state->bitmap + (size_t)(height - 1 - y) * stride;
+            unsigned count = first == last ? (bytes + 1) / 2 : bytes;
+            for (unsigned x = 0; x < count; ++x) {
+                unsigned char *opposite = last + bytes - 1 - x;
+                unsigned char a = first[x], b = *opposite;
+                first[x] = reverse_byte(b);
+                *opposite = reverse_byte(a);
+            }
+        }
+        return;
+    }
+
+    for (unsigned y = 0; y < (height + 1) / 2; ++y) {
+        unsigned char *first = state->bitmap + (size_t)y * stride;
+        unsigned char *last = state->bitmap + (size_t)(height - 1 - y) * stride;
+        unsigned count = first == last ? width / 2 : width;
+        for (unsigned x = 0; x < count; ++x) {
+            unsigned opposite_x = width - 1 - x;
+            unsigned char a = (unsigned char)(0x80u >> (x % 8));
+            unsigned char b = (unsigned char)(0x80u >> (opposite_x % 8));
+            if (!!(first[x / 8] & a) != !!(last[opposite_x / 8] & b)) {
+                first[x / 8] ^= a;
+                last[opposite_x / 8] ^= b;
+            }
         }
     }
 }
 
 bool m1520d_raster_is_blank(const struct raster_job *state)
 {
+    static const unsigned char zero[4096] = {0};
     size_t size = (size_t)state->stride * state->media.raster_height;
-    for (size_t i = 0; i < size; ++i)
-        if (state->bitmap[i] != 0)
+    const unsigned char *row = state->bitmap;
+    while (size > sizeof(zero)) {
+        if (memcmp(row, zero, sizeof(zero)) != 0)
             return false;
-    return true;
+        row += sizeof(zero);
+        size -= sizeof(zero);
+    }
+    return size == 0 || memcmp(row, zero, size) == 0;
 }
 
 void m1520d_raster_clear_page(struct raster_job *state)

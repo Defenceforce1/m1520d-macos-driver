@@ -169,10 +169,11 @@ final class CopyJobModel: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var status = ""
     @Published private(set) var hasError = false
-    @Published private(set) var sheetPreview: NSImage?
+    @Published private(set) var sheetPreview: CGImage?
 
     private let binary: URL
     private var workspace: TemporaryWorkspace?
+    private var activeScan: Task<ScanPage, Error>?
     private var discardWhenFinished = false
 
     init(binary: URL) { self.binary = binary }
@@ -198,9 +199,12 @@ final class CopyJobModel: ObservableObject {
             self.workspace = workspace
             let binary = binary
             status = "正在扫描第 \(pages.count + 1) 面…"
-            let page = try await Task.detached(priority: .userInitiated) {
+            let scan = Task.detached(priority: .userInitiated) {
                 try ScanPage(region: region, binary: binary, directory: workspace.directory)
-            }.value
+            }
+            activeScan = scan
+            defer { activeScan = nil }
+            let page = try await scan.value
             guard !discardWhenFinished else { return }
             pages.append(page)
             if settings.kind == .standard {
@@ -208,11 +212,10 @@ final class CopyJobModel: ObservableObject {
             } else if settings.kind == .idCard && pages.count == 2 {
                 let url = try await compose(settings)
                 guard !discardWhenFinished else { return }
-                if let document = PDFDocument(url: url) {
-                    sheetPreview = withExtendedLifetime(document) {
-                        document.page(at: 0)?.thumbnail(of: CGSize(width: 254, height: 340), for: .mediaBox)
-                    }
-                }
+                let thumbnail = await Task.detached(priority: .userInitiated) {
+                    PDFPreviewImage.render(url: url, index: 0, size: CGSize(width: 254, height: 340), box: .mediaBox)
+                }.value
+                if !discardWhenFinished { sheetPreview = thumbnail }
                 status = ""
             } else {
                 status = ""
@@ -244,8 +247,12 @@ final class CopyJobModel: ObservableObject {
     }
 
     func windowClosed() {
-        if busy { discardWhenFinished = true }
-        else { clear() }
+        if busy {
+            discardWhenFinished = true
+            activeScan?.cancel()
+        } else {
+            clear()
+        }
     }
 
     private func compose(_ settings: CopyOptions) async throws -> URL {

@@ -7,6 +7,10 @@ QUEUE=Lenovo_M1520D_Native
 PORT=18631
 URI="ipp://127.0.0.1:$PORT/ipp/print"
 DATA="$HOME/Library/Application Support/Lenovo M1520D Native"
+if [ -f "$ROOT/Info.plist" ] && [ "$(plutil -extract CFBundleIdentifier raw "$ROOT/Info.plist")" = io.github.m1520d.settings.install-test ]; then
+    QUEUE=Lenovo_M1520D_Install_Test
+    DATA="$HOME/Library/Application Support/Lenovo M1520D Install Test"
+fi
 SPOOL="$DATA/spool"
 TONE="$SPOOL/tone.conf"
 PAGES="$SPOOL/pages.conf"
@@ -17,7 +21,6 @@ SCAN_LABEL=io.github.m1520d.scanner
 SCAN_SERVICE="gui/$UID_NUMBER/$SCAN_LABEL"
 SCAN_PLIST="$HOME/Library/LaunchAgents/$SCAN_LABEL.plist"
 SCAN_DATA="$DATA/scanner"
-SCAN_LOG="$DATA/scanner.log"
 SCAN_UUID=942ea7fe-284b-4c12-ad32-655e5a8924d1
 SCAN_APP="/System/Library/Image Capture/Devices/AirScanScanner.app"
 PDF_WORKFLOW="$HOME/Library/PDF Services/M1520D 本次打印.app"
@@ -38,6 +41,31 @@ stop_login_services() {
     done
     rm -f "$PLIST" "$SCAN_PLIST"
 }
+
+snapshot_login_service() (
+    label=$1 path=$2 staging=$3
+    if [ -f "$path" ]; then cp -p "$path" "$staging/$label.plist"; fi
+    if launchctl print "gui/$UID_NUMBER/$label" >/dev/null 2>&1; then
+        [ -f "$staging/$label.plist" ] || exit 1
+        touch "$staging/$label.active"
+    fi
+)
+
+restore_login_service() (
+    label=$1 path=$2 staging=$3
+    service="gui/$UID_NUMBER/$label"
+    previous="$staging/$label.plist"
+    if launchctl print "$service" >/dev/null 2>&1; then
+        if [ -f "$staging/$label.active" ] && cmp -s "$previous" "$path"; then exit 0; fi
+        launchctl bootout "$service" || exit 1
+    fi
+    if [ -f "$previous" ]; then
+        cp -p "$previous" "$path"
+        if [ -f "$staging/$label.active" ]; then launchctl bootstrap "gui/$UID_NUMBER" "$path"; fi
+    else
+        rm -f "$path"
+    fi
+)
 
 write_socket() {
     plutil -insert "$2" -dictionary "$1"
@@ -189,13 +217,31 @@ install_activated_service() (
     destination=$1
     label=$2
     endpoint_port=$3
-    output_log=$4
-    mode=$5
-    shift 5
+    mode=$4
+    shift 4
     bundle=$(dirname "$(dirname "$(dirname "$1")")")
     mkdir -p "$(dirname "$destination")"
-    staging=$(mktemp "$destination.XXXXXX")
-    trap 'rm -f "$staging"' EXIT
+    if launchctl print "gui/$UID_NUMBER/$label" >/dev/null 2>&1; then
+        echo "Service $label is already registered." >&2
+        exit 1
+    fi
+    work=$(mktemp -d "$destination.XXXXXX")
+    staging="$work/new.plist"
+    installed=false
+    rollback() {
+        if $installed; then
+            launchctl bootout "gui/$UID_NUMBER/$label" 2>/dev/null || true
+            if [ -f "$work/previous.plist" ]; then
+                mv -f "$work/previous.plist" "$destination"
+            else
+                rm -f "$destination"
+            fi
+        fi
+        rm -rf "$work"
+    }
+    trap rollback EXIT
+    trap 'exit 1' HUP INT TERM
+    if [ -f "$destination" ]; then cp -p "$destination" "$work/previous.plist"; fi
     plutil -create xml1 "$staging"
     plutil -insert Label -string "$label" "$staging"
     plutil -insert ProgramArguments -array "$staging"
@@ -231,10 +277,10 @@ fi
             write_bonjour_event "$staging" scan
             ;;
     esac
-    plutil -insert StandardOutPath -string "$output_log" "$staging"
-    plutil -insert StandardErrorPath -string "$output_log" "$staging"
     mv -f "$staging" "$destination"
-    launchctl bootstrap "gui/$UID_NUMBER" "$destination"
+    installed=true
+    if ! launchctl bootstrap "gui/$UID_NUMBER" "$destination"; then exit 1; fi
+    installed=false
 )
 
 set_airprint_mode() (
@@ -259,7 +305,7 @@ set_airprint_mode() (
     trap restore EXIT
     trap 'exit 1' HUP INT TERM
     launchctl bootout "$SERVICE"
-    install_activated_service "$PLIST" "$LABEL" "$PORT" "$DATA/service.log" "$mode" \
+    install_activated_service "$PLIST" "$LABEL" "$PORT" "$mode" \
         "$executable" activate "$SPOOL" "$PORT"
     (save_print_settings "$SESSION_MODE" "$mode")
     rm -f "$backup"
@@ -386,38 +432,59 @@ install_scanner() (
     for tool in m1520d-scan-service m1520d-capture; do
         install -m 755 "$ROOT/build/$tool" "$staging/$tool"
     done
-    new_plist="$staging/$SCAN_LABEL.plist"
+    snapshot_login_service "$SCAN_LABEL" "$SCAN_PLIST" "$staging"
+    for tool in m1520d-scan-service m1520d-capture; do
+        if [ -f "$SCAN_DATA/$tool" ]; then cp -p "$SCAN_DATA/$tool" "$staging/$tool.previous"; fi
+    done
+    new_plist="$staging/new.plist"
     plutil -create xml1 "$new_plist"
     plutil -insert Label -string "$SCAN_LABEL" "$new_plist"
     plutil -insert ProgramArguments -array "$new_plist"
     plutil -insert ProgramArguments.0 -string "$SCAN_DATA/m1520d-scan-service" "$new_plist"
     plutil -insert RunAtLoad -bool YES "$new_plist"
     plutil -insert KeepAlive -bool YES "$new_plist"
-    plutil -insert StandardOutPath -string "$SCAN_LOG" "$new_plist"
-    plutil -insert StandardErrorPath -string "$SCAN_LOG" "$new_plist"
     if launchctl print "$SCAN_SERVICE" >/dev/null 2>&1; then
         launchctl bootout "$SCAN_SERVICE"
     fi
+    rollback_scanner() {
+        if launchctl print "$SCAN_SERVICE" >/dev/null 2>&1; then
+            launchctl bootout "$SCAN_SERVICE" || true
+        fi
+        for tool in m1520d-scan-service m1520d-capture; do
+            if [ -f "$staging/$tool.previous" ]; then
+                mv -f "$staging/$tool.previous" "$SCAN_DATA/$tool"
+            else
+                rm -f "$SCAN_DATA/$tool"
+            fi
+        done
+        restore_login_service "$SCAN_LABEL" "$SCAN_PLIST" "$staging" || true
+        rm -rf "$staging"
+    }
+    trap rollback_scanner EXIT
     for tool in m1520d-scan-service m1520d-capture; do
         mv -f "$staging/$tool" "$SCAN_DATA/$tool"
     done
     mv -f "$new_plist" "$SCAN_PLIST"
     if ! launchctl bootstrap "gui/$UID_NUMBER" "$SCAN_PLIST"; then
+        launchctl bootout "$SCAN_SERVICE" 2>/dev/null || true
         rm -f "$SCAN_PLIST"
         echo 'macOS could not register the scanner login service.' >&2
         exit 1
     fi
     for attempt in 1 2 3 4 5; do
         if launchctl print "$SCAN_SERVICE" >/dev/null 2>&1 && scanner_ready; then
-            configure_queue_metadata attach
+            if ! configure_queue_metadata attach; then
+                echo 'Warning: could not add the scan button to this queue. Use Image Capture.' >&2
+            fi
             echo 'Scanner login service is running. Open it from Printers & Scanners or Image Capture.'
+            trap 'rm -rf "$staging"' EXIT
             exit 0
         fi
         sleep 1
     done
     launchctl bootout "$SCAN_SERVICE" 2>/dev/null || true
     rm -f "$SCAN_PLIST"
-    echo "The scanner service did not start. See $SCAN_LOG" >&2
+    echo "The scanner service did not start. In Console, look for io.github.m1520d.scanner." >&2
     exit 1
 )
 
@@ -458,7 +525,10 @@ configure_queue_metadata() (
     uuid=$(printf '%s' "$SCAN_UUID" | tr '[:lower:]' '[:upper:]')
     case "$1" in
         icon)
-            [ -r "$LENOVO_DEVICE_ICON" ] && [ -r "$ppd" ] || exit 0
+            if [ ! -r "$LENOVO_DEVICE_ICON" ] || [ ! -r "$ppd" ]; then
+                echo 'Warning: could not set the optional printer icon.' >&2
+                exit 0
+            fi
             ;;
         detach)
             grep -Fqx "*APScannerUUID: \"$uuid\"" "$ppd" 2>/dev/null || exit 0
@@ -538,7 +608,17 @@ install-session)
         *) echo "Usage: $0 install-session [--airprint]" >&2; exit 2 ;;
     esac
     [ "$#" -le 2 ] || exit 2
-    trap 'stop_login_services' EXIT
+    previous_agents=$(mktemp -d)
+    trap 'rm -rf "$previous_agents"' EXIT
+    trap 'exit 1' HUP INT TERM
+    snapshot_login_service "$LABEL" "$PLIST" "$previous_agents"
+    snapshot_login_service "$SCAN_LABEL" "$SCAN_PLIST" "$previous_agents"
+    rollback_session() {
+        restore_login_service "$LABEL" "$PLIST" "$previous_agents" || true
+        restore_login_service "$SCAN_LABEL" "$SCAN_PLIST" "$previous_agents" || true
+        rm -rf "$previous_agents"
+    }
+    trap rollback_session EXIT
     trap 'exit 1' HUP INT TERM
     M1520D_SESSION_INSTALL=yes /bin/sh "$0" install
     printer_uuid=$(/usr/bin/ipptool -tv -T 3 "$URI" /usr/share/cups/ipptool/get-printer-attributes.test |
@@ -546,18 +626,20 @@ install-session)
     [ "${#printer_uuid}" -eq 36 ]
     (save_print_settings "$PRINT_UUID" "$printer_uuid")
     stop_login_services
-    trap - EXIT HUP INT TERM
     installed_app=$(install_visible_app)
     install_pdf_app_link "$installed_app"
-    install_activated_service "$PLIST" "$LABEL" "$PORT" "$DATA/service.log" "$mode" \
+    install_activated_service "$PLIST" "$LABEL" "$PORT" "$mode" \
         "$installed_app/Contents/Helpers/m1520d-printer" activate "$SPOOL" "$PORT"
-    install_activated_service "$SCAN_PLIST" "$SCAN_LABEL" "$SCAN_PORT" "$SCAN_LOG" scan \
+    install_activated_service "$SCAN_PLIST" "$SCAN_LABEL" "$SCAN_PORT" scan \
         "$installed_app/Contents/Helpers/m1520d-scan-service" activate
     (save_print_settings "$SESSION_MODE" "$mode")
+    trap - EXIT HUP INT TERM
+    rm -rf "$previous_agents"
     rm -f "$DATA/m1520d-printer" "$SCAN_DATA/m1520d-capture" "$SCAN_DATA/m1520d-scan-service"
     printf 'M1520D_APP_PATH=%s\n' "$installed_app"
     ;;
 session-mode)
+    [ "$QUEUE" = Lenovo_M1520D_Native ] || exit 1
     if uses_usb_queue; then
         case "$#" in
             1)
@@ -635,16 +717,18 @@ install)
     plutil -insert ProgramArguments.3 -string "$PORT" "$tmp_plist"
     plutil -insert RunAtLoad -bool YES "$tmp_plist"
     plutil -insert KeepAlive -bool YES "$tmp_plist"
-    plutil -insert StandardOutPath -string "$DATA/service.log" "$tmp_plist"
-    plutil -insert StandardErrorPath -string "$DATA/service.log" "$tmp_plist"
+    plutil -insert EnvironmentVariables -dictionary "$tmp_plist"
+    plutil -insert EnvironmentVariables.M1520D_MANAGED_LOG -string 1 "$tmp_plist"
     mv "$tmp_plist" "$PLIST"
+    trap 'launchctl bootout "$SERVICE" 2>/dev/null || true; rm -f "$PLIST" "$tmp_plist"' EXIT
+    trap 'exit 1' HUP INT TERM
     launchctl bootstrap "gui/$UID_NUMBER" "$PLIST"
     attempt=0
     until launchctl print "$SERVICE" 2>/dev/null | grep -q 'state = running' &&
           ipptool -q -T 2 "$URI" /usr/share/cups/ipptool/get-printer-attributes.test >/dev/null 2>&1; do
         attempt=$((attempt + 1))
         if [ "$attempt" -eq 8 ]; then
-            echo "The printer service did not start. See $DATA/service.log" >&2
+            echo "The printer service did not start. Check $SPOOL/printer.log and launchctl print $SERVICE." >&2
             launchctl bootout "$SERVICE" 2>/dev/null || true
             exit 1
         fi
@@ -657,7 +741,10 @@ install)
         exit 1
     fi
     /usr/bin/lpstat -v "$QUEUE"
-    configure_queue_metadata icon
+    trap - EXIT HUP INT TERM
+    if ! configure_queue_metadata icon; then
+        echo 'Warning: could not set the optional printer icon.' >&2
+    fi
     if [ "$mode" = airprint ]; then
         echo 'AirPrint sharing enabled. Look for Lenovo M1520D (AirPrint) on the same local network.'
     fi
@@ -706,6 +793,7 @@ uninstall)
     ;;
 status)
     /usr/bin/lpstat -v "$QUEUE"
+    trap - EXIT HUP INT TERM
     if ! attributes=$(ipptool -tv -T 4 "$URI" /usr/share/cups/ipptool/get-printer-attributes.test); then
         printf '%s\n' "$attributes" >&2
         exit 1

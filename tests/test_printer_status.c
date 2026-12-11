@@ -85,6 +85,24 @@ static void check_invalid(void)
     assert(status.drum_percent == -1 && status.total_pages == -1);
 }
 
+static void check_readiness(void)
+{
+    m1520d_printer_status_t status = m1520d_unknown_status();
+    assert(!m1520d_status_can_start(&status));
+    status.reasons = PAPPL_PREASON_NONE;
+    assert(!m1520d_status_can_start(&status));
+    status.readiness_known = true;
+    assert(m1520d_status_can_start(&status));
+    status.reasons = PAPPL_PREASON_OTHER;
+    assert(!m1520d_status_can_start(&status));
+    status.scanner_home_fault = true;
+    assert(m1520d_status_can_start(&status));
+    status.reasons |= PAPPL_PREASON_MEDIA_EMPTY;
+    assert(!m1520d_status_can_start(&status));
+    status.reasons = PAPPL_PREASON_MARKER_SUPPLY_EMPTY;
+    assert(!m1520d_status_can_start(&status));
+}
+
 int main(void)
 {
     check_status(70, 2, PAPPL_PREASON_NONE, 70, PAPPL_PREASON_NONE);
@@ -103,6 +121,7 @@ int main(void)
         check_status(70, state, PAPPL_PREASON_OTHER | PAPPL_PREASON_MEDIA_EMPTY, 70,
             (state == 0xbd ? PAPPL_PREASON_MEDIA_NEEDED : PAPPL_PREASON_MEDIA_JAM) | PAPPL_PREASON_MEDIA_EMPTY);
     check_invalid();
+    check_readiness();
     check_consumables();
     puts("IEEE 1284 fault states, toner and drum levels, and lifetime page count: OK");
     return 0;

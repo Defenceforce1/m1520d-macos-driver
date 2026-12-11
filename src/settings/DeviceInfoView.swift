@@ -35,21 +35,25 @@ final class DeviceInfoModel: ObservableObject {
     @Published var consumable: Consumable?
 
     private let binary: URL
+    private var lastReading: ContinuousClock.Instant?
+    @Published private(set) var summaryError = ""
 
     init(binary: URL) {
         self.binary = binary
     }
 
-    func refresh() async {
-        guard !busy else { return }
+    func refresh(force: Bool = false) async {
+        guard !busy, !maintenanceBusy else { return }
+        if !force, let lastReading, lastReading.duration(to: .now) < .seconds(5) { return }
         busy = true
         failed = false
-        info = nil
         defer { busy = false }
         do {
             let output = try await runSettingsCommand(binary)
             info = try JSONDecoder().decode(DeviceInfo.self, from: Data(output.utf8))
+            lastReading = .now
         } catch {
+            lastReading = nil
             failed = true
         }
     }
@@ -69,22 +73,28 @@ final class DeviceInfoModel: ObservableObject {
     }
 
     func reset(_ consumable: Consumable) async {
-        await maintain(["reset-\(consumable.rawValue)", "--confirm-replaced"]) { _ in
+        let confirmed = await maintain(["reset-\(consumable.rawValue)", "--confirm-replaced"]) { _ in
             maintenanceMessage = "打印机已确认\(consumable.title)复位。"
-            await refresh()
+        }
+        if confirmed {
+            lastReading = nil
+            await refresh(force: true)
         }
     }
 
-    private func maintain(_ arguments: [String], apply: (String) async -> Void) async {
-        guard !maintenanceBusy else { return }
+    @discardableResult
+    private func maintain(_ arguments: [String], apply: (String) -> Void) async -> Bool {
+        guard !maintenanceBusy, !busy else { return false }
         maintenanceBusy = true
         defer { maintenanceBusy = false }
         do {
             let result = try await runSettingsCommand(binary, arguments: arguments)
-            await apply(result)
+            apply(result)
+            return true
         } catch {
-            savedSleep = nil
+            if arguments.first?.hasSuffix("-sleep") == true { savedSleep = nil }
             maintenanceMessage = "打印机未确认操作。请在设备空闲时重新读取。"
+            return false
         }
     }
 
@@ -93,7 +103,13 @@ final class DeviceInfoModel: ObservableObject {
         if let savedSleep { sleepMinutes = savedSleep }
     }
 
-    func printSummary() {
+    func printSummary() async {
+        summaryError = ""
+        guard (try? await NativePrintQueue.isConfigured()) == true,
+              let printer = NSPrinter(name: NativePrintQueue.name) else {
+            summaryError = "找不到本机 M1520D 打印队列。请检查驱动安装。"
+            return
+        }
         let report = NSTextView(frame: NSRect(x: 0, y: 0, width: 460, height: 245))
         report.font = NSFont.systemFont(ofSize: 13)
         report.string = """
@@ -104,12 +120,10 @@ final class DeviceInfoModel: ObservableObject {
         累计打印页数　\(totalPagesLabel)
         休眠时间　\(savedSleep.map { "\($0) 分钟" } ?? "—")
 
-        \(info?.statusMessage ?? "设备读数暂不可用。")
+        \(failed ? "当前读数不可用，摘要保留上次读数。" : (info?.statusMessage ?? "设备读数暂不可用。"))
         """
         guard let settings = NSPrintInfo.shared.copy() as? NSPrintInfo else { return }
-        if let printer = NSPrinter(name: "Lenovo_M1520D_Native") {
-            settings.printer = printer
-        }
+        settings.printer = printer
         settings.isVerticallyCentered = false
         let operation = NSPrintOperation(view: report, printInfo: settings)
         operation.jobTitle = "Lenovo M1520D 设备摘要"
@@ -122,7 +136,7 @@ final class DeviceInfoModel: ObservableObject {
 
     var message: String {
         if busy { return "正在读取设备信息…" }
-        if failed { return "暂时无法读取。等设备空闲后可再刷新。" }
+        if failed { return info == nil ? "暂时无法读取。等设备空闲后可再刷新。" : "暂时无法读取，显示上次读数。" }
         return info?.statusMessage ?? ""
     }
 
@@ -157,7 +171,7 @@ struct DeviceInfoSection: View {
                     .foregroundStyle(.secondary)
                     .accessibilityAddTraits(.updatesFrequently)
                 Spacer()
-                Button("刷新") { Task { await model.refresh() } }
+                Button("刷新") { Task { await model.refresh(force: true) } }
                     .accessibilityLabel("刷新设备信息")
                     .disabled(model.busy)
             }
@@ -166,7 +180,7 @@ struct DeviceInfoSection: View {
             LabeledContent("累计打印页数", value: model.totalPagesLabel).monospacedDigit()
             DisclosureGroup("设备维护") {
                 LabeledContent("设备摘要") {
-                    Button("打印…") { model.printSummary() }
+                    Button("打印…") { Task { await model.printSummary() } }
                         .disabled(model.busy || model.info?.offline != false)
                 }
                 LabeledContent("休眠时间") {
@@ -186,7 +200,10 @@ struct DeviceInfoSection: View {
                         resetButton(.toner)
                         resetButton(.drum)
                     }
-                    .disabled(model.maintenanceBusy || model.savedSleep == nil)
+                    .disabled(model.maintenanceBusy || model.busy)
+                }
+                if !model.summaryError.isEmpty {
+                    Text(model.summaryError).font(.subheadline).foregroundStyle(.secondary)
                 }
                 if model.maintenanceBusy || !model.maintenanceMessage.isEmpty {
                     HStack {

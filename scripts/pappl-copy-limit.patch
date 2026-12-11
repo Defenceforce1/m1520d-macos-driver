@@ -1,0 +1,44 @@
+--- a/pappl/printer.h
++++ b/pappl/printer.h
+@@ -300,6 +300,7 @@
+   pappl_pr_rstartpage_cb_t	rstartpage_cb;	// Start raster page callback
+   pappl_pr_rwriteline_cb_t	rwriteline_cb;	// Write raster line callback
+   pappl_pr_status_cb_t		status_cb;	// Status callback
++  int                           max_copies;     // Driver copy limit, or zero for the default
+   bool (*validate_media_cb)(const pappl_media_col_t *media, pappl_sides_t sides);
+   pappl_pr_testpage_cb_t	testpage_cb;	// Test page callback
+ 
+--- a/pappl/printer-ipp.c
++++ b/pappl/printer-ipp.c
+@@ -81,7 +81,7 @@
+     if (format && (!strcmp(format, "image/pwg-raster") || !strcmp(format, "image/urf")))
+       ippAddRange(client->response, IPP_TAG_PRINTER, "copies-supported", 1, 1);
+     else
+-      ippAddRange(client->response, IPP_TAG_PRINTER, "copies-supported", 1, 999);
++      ippAddRange(client->response, IPP_TAG_PRINTER, "copies-supported", 1, data->max_copies > 0 ? data->max_copies : 999);
+   }
+ 
+   if (!ra || cupsArrayFind(ra, "identify-actions-default"))
+@@ -2072,7 +2072,10 @@
+ 
+   if ((attr = ippFindAttribute(client->request, "copies", IPP_TAG_ZERO)) != NULL)
+   {
+-    if (ippGetCount(attr) != 1 || ippGetValueTag(attr) != IPP_TAG_INTEGER || ippGetInteger(attr, 0) < 1 || ippGetInteger(attr, 0) > 999)
++    int max_copies = client->printer->driver_data.max_copies;
++    if (max_copies <= 0)
++      max_copies = 999;
++    if (ippGetCount(attr) != 1 || ippGetValueTag(attr) != IPP_TAG_INTEGER || ippGetInteger(attr, 0) < 1 || ippGetInteger(attr, 0) > max_copies)
+     {
+       papplClientRespondIPPUnsupported(client, attr);
+       valid = false;
+--- a/pappl/job-process.c
++++ b/pappl/job-process.c
+@@ -124,8 +124,6 @@
+   if ((options = calloc(1, sizeof(pappl_pr_options_t))) == NULL)
+     return (NULL);
+ 
+-  options->media = printer->driver_data.media_default;
+-
+   _papplRWLockRead(printer);
+ 
+   // copies

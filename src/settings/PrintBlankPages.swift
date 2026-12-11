@@ -8,7 +8,8 @@ enum BlankPDFPages {
     case allBlank
 
     static func removeConfirmedBlanks(from input: URL, to output: URL) throws -> BlankPDFPages {
-        guard let document = PDFDocument(url: input), !document.isLocked, document.pageCount > 0 else {
+        guard let document = PDFDocument(url: input), !document.isLocked, !document.isEncrypted,
+              document.allowsPrinting, document.allowsDocumentAssembly, document.pageCount > 0 else {
             return .unchanged
         }
         guard let operators = CGPDFOperatorTableCreate() else { return .unchanged }

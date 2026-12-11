@@ -63,26 +63,26 @@ final class ActivatedHTTPServer {
     }
 
     private func handle(_ client: Int32) {
-        var timeout = timeval(tv_sec: Int(HTTPServer.idleTimeout), tv_usec: 0)
         var one: Int32 = 1
-        let timeoutSize = socklen_t(MemoryLayout<timeval>.size)
-        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, timeoutSize)
-        setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, timeoutSize)
         setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
 
+        var deadline = DispatchTime.now() + HTTPServer.idleTimeout
         var buffer = Data()
         var bytes = [UInt8](repeating: 0, count: 16 << 10)
         while true {
             switch HTTPServer.parse(buffer) {
             case .request(let request, let remaining):
-                let keepAlive = request.headers["connection"]?.lowercased() != "close"
+                let keepAlive = request.keepAlive
                 guard write(handler(request), to: client, keepAlive: keepAlive), keepAlive else { return }
                 buffer = remaining
+                deadline = .now() + HTTPServer.idleTimeout
             case .error(let status):
                 _ = write(.empty(status), to: client, keepAlive: false)
                 return
             case .incomplete:
+                guard setTimeout(client, SO_RCVTIMEO, deadline: deadline) else { return }
                 let count = recv(client, &bytes, bytes.count, 0)
+                if count < 0 && errno == EINTR { continue }
                 guard count > 0 else { return }
                 buffer.append(contentsOf: bytes[..<count])
             }
@@ -90,15 +90,27 @@ final class ActivatedHTTPServer {
     }
 
     private func write(_ response: HTTPResponse, to client: Int32, keepAlive: Bool) -> Bool {
-        sendAll(response.wireHeaders(keepAlive: keepAlive), to: client) &&
-            sendAll(response.body, to: client)
+        let deadline = DispatchTime.now() + HTTPServer.sendTimeout
+        let sent = sendAll(response.wireHeaders(keepAlive: keepAlive), to: client, deadline: deadline) &&
+            sendAll(response.body, to: client, deadline: deadline)
+        response.onSent?(sent)
+        return sent
     }
 
-    private func sendAll(_ data: Data, to client: Int32) -> Bool {
+    private func setTimeout(_ client: Int32, _ option: Int32, deadline: DispatchTime) -> Bool {
+        let now = DispatchTime.now()
+        guard now < deadline else { return false }
+        let remaining = (deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000 + 1
+        var timeout = timeval(tv_sec: Int(remaining / 1_000_000), tv_usec: Int32(remaining % 1_000_000))
+        return setsockopt(client, SOL_SOCKET, option, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
+    }
+
+    private func sendAll(_ data: Data, to client: Int32, deadline: DispatchTime) -> Bool {
         if data.isEmpty { return true }
         return data.withUnsafeBytes { bytes in
             var sent = 0
             while sent < bytes.count {
+                guard setTimeout(client, SO_SNDTIMEO, deadline: deadline) else { return false }
                 let count = send(client, bytes.baseAddress! + sent, bytes.count - sent, 0)
                 if count < 0 && errno == EINTR { continue }
                 guard count > 0 else { return false }
