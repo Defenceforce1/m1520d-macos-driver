@@ -103,10 +103,14 @@ APPLESCRIPT
         serve) shared=false ;;
         airprint)
             shared=true
-            if ! /usr/sbin/cupsctl | grep -Fxq '_share_printers=1'; then
-                echo '请先在「系统设置 → 通用 → 共享」开启打印机共享。' >&2
-                exit 4
-            fi
+            settings=$(/usr/sbin/cupsctl) || exit 1
+            case "$(printf '%s\n' "$settings" | sed -n 's/^_share_printers=//p')" in
+                1) ;;
+                0) echo '请先在「系统设置 → 通用 → 共享」开启打印机共享。' >&2
+                   exit 4 ;;
+                *) echo '无法确定系统打印机共享状态。' >&2
+                   exit 1 ;;
+            esac
             queue_url="ipp://127.0.0.1:631/printers/$QUEUE"
             uuid=$(/usr/bin/ipptool -tv -T 3 "$queue_url" /usr/share/cups/ipptool/get-printer-attributes.test |
                 sed -n 's/^.*printer-uuid (uri) = urn:uuid:\([0-9A-Fa-f-]*\)$/\1/p')

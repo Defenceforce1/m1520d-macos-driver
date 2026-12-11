@@ -304,7 +304,7 @@ case "$phase" in
             else
                 status=0
                 /bin/sh "$setup" session-mode "$mode" || status=$?
-                if [ "$mode" = airprint ] && [ "$status" = 3 ]; then
+                if [ "$mode" = airprint ] && { [ "$status" = 3 ] || [ "$status" = 4 ]; }; then
                     /bin/sh "$setup" session-mode serve
                 elif [ "$status" != 0 ]; then
                     exit "$status"

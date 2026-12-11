@@ -2,20 +2,24 @@
 
 适用于 USB 连接的联想领像 M1520D 和 Apple 芯片 Mac。打印使用 macOS 打印窗口，扫描可从「打印机与扫描仪」或「图像捕捉」打开。日常打印和扫描无需保持设置 App 运行。
 
-## 安装 0.19.10（构建 37）
+## 安装 0.19.11（构建 38）
 
-[下载 macOS 安装包](https://github.com/Defenceforce1/m1520d-macos-driver/releases/download/v0.19.10/Lingxiang-M1520D-Print-Scan-macOS-arm64-0.19.10.pkg) · [GitHub 发布记录](https://github.com/Defenceforce1/m1520d-macos-driver/releases)
+[下载 macOS 安装包](https://github.com/Defenceforce1/m1520d-macos-driver/releases/download/v0.19.11/Lingxiang-M1520D-Print-Scan-macOS-arm64-0.19.11.pkg) · [GitHub 发布记录](https://github.com/Defenceforce1/m1520d-macos-driver/releases)
 
 1. 在 macOS 27.2 或以上的 Apple 芯片 Mac 上，用 USB 接好打印机并开机。
-2. 双击安装包并完成管理员授权。升级时，请先等队列中的作业完成，再直接覆盖安装。安装器会更新现有队列并保留 AirPrint 开关。安装完成后，重新打开打印窗口查看图标。
+2. 双击安装包并完成管理员授权。升级时，请先等队列中的作业完成，再直接覆盖安装。安装器会更新现有队列。如果原先启用了 AirPrint、随后关闭了系统打印机共享，升级会保留本机 USB 打印和扫描，AirPrint 保持关闭。安装完成后，重新打开打印窗口查看图标。
 3. 在阅读器按 **⌘P**，选择 **Lenovo M1520D**。要扫描，可在「系统设置 → 打印机与扫描仪」选同一台设备，点「打开扫描仪」。
 4. 首次安装且 macOS 允许 M1520D 后台项目时，安装器会开启 Mac 的「打印机共享」，并通过一条按需注册发布 **Lenovo M1520D (AirPrint)**。同一局域网内可访问此队列的设备均可打印。保持 Mac 唤醒、打印机开机并接好 USB，即可退出设置 App，在 iPad 选择这台打印机。
 
 如果以前停用过这项注册，macOS 可能在重装后继续停用它。在「系统设置 → 通用 → 登录项与扩展」允许 M1520D 对应的后台项目（可能显示为 “sh”），再到设置 App 的「连接与共享」开启 AirPrint。如果 Mac 的「打印机共享」已关闭，请先在「系统设置 → 通用 → 共享」开启。仅剩旧 USB 队列和扫描链接时，可直接重装接回原设备。
 
-安装包 SHA-256 为 `bcb358182a595b1787373edf9fddc7aa13ab069160eb159c6313b6fb9bb7ead7`。App 使用临时签名，公开安装包未经 Developer ID 签名或 Apple 公证。macOS 27.3 已实测，macOS 28 兼容性待验证。
+安装包 SHA-256 为 `4d79ab1fabd310519de74c8328a0a6444dacba29a06c7c406d9f3b6732c4b934`。App 使用临时签名，公开安装包未经 Developer ID 签名或 Apple 公证。macOS 27.3 已实测，macOS 28 兼容性待验证。
 
 ## 本版变化
+
+- 修复系统打印机共享关闭时覆盖升级可能回滚的问题。重新启用系统共享后，可在设置 App 里再次开启 AirPrint。
+
+## 此前版本变化
 
 - 将 iPad 出纸验证通过的队列权限写入安装器和 AirPrint 开关。开启共享时只为 M1520D 设置 CUPS 的 `allow:all`。覆盖升级会修正已启用 AirPrint 的队列权限，并保留已关闭的选择。系统禁用驱动后台项目时仍可本机打印和扫描。
 - 已在正式队列用 iPad 验证自动发现、创建作业、上传文档和单页出纸。新版安装流程另用隔离队列模拟环境验证，发布时未覆盖安装用户的日常驱动。

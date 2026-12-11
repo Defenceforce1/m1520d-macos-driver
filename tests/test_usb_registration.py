@@ -270,6 +270,26 @@ class Registration(unittest.TestCase):
         self.mode("airprint")
         self.configuration(True)
 
+    def test_upgrade_when_system_sharing_was_turned_off(self):
+        self.install()
+        self.configuration(True)
+        (self.root / "sharing").write_text("0")
+        self.install()
+        self.configuration(False)
+        self.assertEqual(self.route.read_text().strip(), USB)
+        self.assertTrue(self.link.resolve().is_dir())
+        self.assertEqual((self.root / "sharing").read_text(), "0")
+        (self.root / "sharing").write_text("1")
+        self.mode("airprint")
+        self.configuration(True)
+        self.assertEqual((self.root / ("acl-" + QUEUE)).read_text().strip(), "allow:all")
+
+    def test_unknown_sharing_state_rolls_back_upgrade(self):
+        self.install()
+        (self.root / "sharing").write_text("unknown")
+        self.install(fail=True)
+        self.configuration(True)
+
     def test_reinstall_reattaches_usb_queue_after_app_removal(self):
         self.install()
         shutil.rmtree(self.app)
