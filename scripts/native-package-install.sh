@@ -152,11 +152,13 @@ case "$phase" in
     postinstall)
         [ -f "$state/prepared" ] || fail '无法读取安装预检结果。'
         queue_modified=false
+        enabled_system_sharing=false
         registered=false
         rollback() {
             result=$?
             set +e
             [ "$result" -ne 0 ] || { rm -f "$marker"; return 0; }
+            if $enabled_system_sharing; then cupsctl --no-share-printers; fi
             if $registered; then
                 launchctl bootout "$service" 2>/dev/null || true
                 if [ -f "$state/previous.plist" ]; then
@@ -256,24 +258,6 @@ case "$phase" in
                     if [ "$legacy_mode" = airprint ]; then mode=airprint; fi
                 fi
             fi
-            # Both modes share one registration. The test profile must not
-            # replace the daily queue's service or install a second one.
-            if [ ! -f "$state/previous-route" ] && [ ! -e "$state/previous.plist" ] &&
-                [ ! -d "$state/previous.app" ] && [ "$(/bin/sh "$setup" system-sharing)" = 1 ]; then
-                if ! /bin/sh "$setup" session-mode airprint; then
-                    echo 'AirPrint 未能自动开启，稍后可在设置 App 中启用。' >&2
-                    /bin/sh "$setup" session-mode serve
-                fi
-            else
-                status=0
-                /bin/sh "$setup" session-mode "$mode" || status=$?
-                if [ "$mode" = airprint ] && [ "$status" = 3 ]; then
-                    /bin/sh "$setup" session-mode serve
-                elif [ "$status" != 0 ]; then
-                    exit "$status"
-                fi
-            fi
-            registered=true
             if [ "$console_uid" -gt 0 ] && [ "$console_user" != _mbsetupuser ]; then
                 if [ ! -f "$state/previous-route" ] || [ "$(cat "$state/previous-route")" = "$legacy_route" ]; then
                     set -f
@@ -297,6 +281,36 @@ case "$phase" in
                 launchctl asuser "$console_uid" sudo -H -u "$console_user" /bin/sh \
                     "$setup" native-migrate
             fi
+            # Apply network access only after the remaining migration steps succeed.
+            if [ ! -e "$state/previous.plist" ] && [ ! -d "$state/previous.app" ] &&
+                { [ ! -f "$state/previous-route" ] || [ "$(cat "$state/previous-route")" != "$legacy_route" ]; }; then
+                status=0
+                /bin/sh "$setup" session-mode airprint || status=$?
+                if [ "$status" = 4 ]; then
+                    enabled_system_sharing=true
+                    if cupsctl --share-printers; then
+                        status=0
+                        /bin/sh "$setup" session-mode airprint || status=$?
+                    fi
+                fi
+                if [ "$status" != 0 ]; then
+                    if $enabled_system_sharing; then
+                        cupsctl --no-share-printers
+                        enabled_system_sharing=false
+                    fi
+                    echo 'AirPrint 未能自动开启，保留本机 USB 打印和扫描。' >&2
+                    /bin/sh "$setup" session-mode serve
+                fi
+            else
+                status=0
+                /bin/sh "$setup" session-mode "$mode" || status=$?
+                if [ "$mode" = airprint ] && [ "$status" = 3 ]; then
+                    /bin/sh "$setup" session-mode serve
+                elif [ "$status" != 0 ]; then
+                    exit "$status"
+                fi
+            fi
+            registered=true
         fi
         rm -f "$marker"
         trap - EXIT HUP INT TERM

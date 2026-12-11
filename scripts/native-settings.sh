@@ -105,7 +105,7 @@ APPLESCRIPT
             shared=true
             if ! /usr/sbin/cupsctl | grep -Fxq '_share_printers=1'; then
                 echo '请先在「系统设置 → 通用 → 共享」开启打印机共享。' >&2
-                exit 1
+                exit 4
             fi
             queue_url="ipp://127.0.0.1:631/printers/$QUEUE"
             uuid=$(/usr/bin/ipptool -tv -T 3 "$queue_url" /usr/share/cups/ipptool/get-printer-attributes.test |
@@ -250,6 +250,10 @@ check_absent
             echo '打印队列的实际共享状态与请求不符，正在恢复原设置。' >&2
             exit 1
         }
+    fi
+    # Apply the guest-device ACL last, after the share and advertisement are verified.
+    if $shared; then
+        /usr/sbin/lpadmin -p "$QUEUE" -u allow:all
     fi
 )
 

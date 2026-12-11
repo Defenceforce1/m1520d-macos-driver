@@ -203,7 +203,7 @@ lp -d Lenovo_M1520D_Native -n 2 -o Collate=True \
 
 macOS 停用本驱动的后台项目时，0.19.9 仍可安装本机打印和扫描。要恢复局域网共享，请先在「系统设置 → 通用 → 登录项与扩展」允许对应后台项目，再到设置 App 开启 AirPrint。停用期间，依赖该项目的卸载自动清理也会暂停。
 
-原生安装包使用同一个 CUPS 队列处理 AirPrint。首次安装时，若系统已开启打印机共享且允许 AirPrint 后台项目，驱动会自动开启 AirPrint。其余情况可在「系统设置 → 通用 → 共享」开启打印机共享，再到设置 App 的「连接与共享」开启 AirPrint。macOS 会在局域网发布 **Lenovo M1520D (AirPrint)**。要让 iPhone 或 iPad 随时可打印，请保持 Mac 的打印机共享与本驱动的 AirPrint 开关开启、Mac 唤醒、打印机开机并通过 USB 连接，手机与 Mac 使用同一局域网。设置 App 可以退出。只在 Mac 本机打印或扫描时可以关闭共享。关闭 AirPrint 会撤掉该设备的 Bonjour 广播和队列共享，保留卸载清理规则，不更改 Mac 的全局共享开关。
+原生安装包使用同一个 CUPS 队列处理 AirPrint。从 0.19.10 起，首次安装且系统允许此后台项目时，安装器会按需开启 Mac 的全局打印机共享，并发布 M1520D。系统共享开关也适用于这台 Mac 上其他已标为共享的队列。安装器仅调整 M1520D 的打印权限；每次开启 AirPrint 都会应用 `allow:all`，允许可连接该队列的局域网客户端打印。升级保留此前的 AirPrint 开关。其余情况可在「系统设置 → 通用 → 共享」开启打印机共享，再到设置 App 的「连接与共享」开启 AirPrint。macOS 会在局域网发布 **Lenovo M1520D (AirPrint)**。要让 iPhone 或 iPad 随时可打印，请保持 Mac 的打印机共享与本驱动的 AirPrint 开关开启、Mac 唤醒、打印机开机并通过 USB 连接，手机与 Mac 使用同一局域网。设置 App 可以退出。只在 Mac 本机打印或扫描时可以关闭共享。关闭 AirPrint 会撤掉该设备的 Bonjour 广播和队列共享，保留卸载清理规则，不更改 Mac 的全局共享开关。
 
 旧版 IPP 服务使用以下命令开启 AirPrint。
 

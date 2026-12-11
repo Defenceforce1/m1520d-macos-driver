@@ -30,7 +30,12 @@ case "$cmd" in
     codesign|cupstestppd|chown|lp) : ;;
     lpinfo) echo "direct $TEST_USB" ;;
     lpoptions) echo "printer-is-shared=$(cat shared)" ;;
-    cupsctl) echo "_share_printers=$(cat sharing)" ;;
+    cupsctl) case "${1:-}" in
+                 --share-printers) echo 1 > sharing ;;
+                 --no-share-printers) echo 0 > sharing ;;
+                 "") echo "_share_printers=$(cat sharing)" ;;
+                 *) exit 98 ;;
+             esac ;;
     ipptool) if [ -f attributes ]; then cat attributes; fi
              echo 'printer-uuid (uri) = urn:uuid:00000000-0000-0000-0000-000000000001' ;;
     lpstat)
@@ -60,6 +65,7 @@ case "$cmd" in
                 -o) if [ -e fail-ignore ]; then rm fail-ignore; exit 0; fi
                     case "$2" in printer-is-shared=*) echo "${2#*=}" > shared; fail_once share ;; esac
                     shift 2 ;;
+                -u) [ "$2" = allow:all ]; fail_once acl; echo "$2" > "acl-$q"; shift 2 ;;
                 -D) shift 2 ;;
                 -E) shift ;;
                 *) exit 93 ;;
@@ -264,11 +270,44 @@ class Registration(unittest.TestCase):
         self.mode("airprint")
         self.configuration(True)
 
+    def test_reinstall_reattaches_usb_queue_after_app_removal(self):
+        self.install()
+        shutil.rmtree(self.app)
+        self.plist.unlink()
+        self.loaded.unlink()
+        (self.root / ("acl-" + QUEUE)).write_text("restricted")
+        self.install()
+        self.configuration(True)
+        self.assertTrue(self.link.resolve().is_dir())
+        self.assertEqual(self.route.read_text().strip(), USB)
+        self.assertEqual((self.root / ("acl-" + QUEUE)).read_text().strip(), "allow:all")
+
     def test_first_install_without_system_sharing(self):
         (self.root / "sharing").write_text("0")
         self.install()
+        self.configuration(True)
+        self.assertEqual((self.root / "sharing").read_text().strip(), "1")
+        self.assertEqual((self.root / ("acl-" + QUEUE)).read_text().strip(), "allow:all")
+
+    def test_acl_failure_restores_local_only_install(self):
+        (self.root / "sharing").write_text("0")
+        (self.root / "fail-acl").touch()
+        self.install()
         self.configuration(False)
-        self.assertEqual((self.root / "sharing").read_text(), "0")
+        self.assertEqual((self.root / "sharing").read_text().strip(), "0")
+        self.assertFalse((self.root / ("acl-" + QUEUE)).exists())
+
+    def test_upgrade_repairs_enabled_ipad_access(self):
+        self.install()
+        acl = self.root / ("acl-" + QUEUE)
+        acl.write_text("restricted")
+        self.install()
+        self.assertEqual(acl.read_text().strip(), "allow:all")
+        self.mode("serve")
+        acl.write_text("restricted")
+        self.install()
+        self.configuration(False)
+        self.assertEqual(acl.read_text(), "restricted")
 
     def test_first_install_discovery_failure_preserves_local_queue(self):
         (self.root / "fail-bootstrap").touch()
@@ -438,14 +477,12 @@ class Registration(unittest.TestCase):
 
     def test_failed_install_and_migration(self):
         (self.root / "sharing").write_text("0")
-        (self.root / "fail-bootstrap").touch()
+        (self.root / "fail-migrate").touch()
         self.install(fail=True)
         self.assertFalse(self.app.exists() or self.loaded.exists() or self.plist.exists()
                          or self.link.is_symlink() or self.route.exists())
         self.install()
-        self.configuration(False)
-        (self.root / "sharing").write_text("1")
-        self.mode("airprint")
+        self.configuration(True)
         original = self.plist.read_bytes()
         (self.root / "fail-migrate").touch()
         self.install(fail=True)
