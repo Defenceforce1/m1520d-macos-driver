@@ -150,6 +150,12 @@ APPLESCRIPT
     plutil -insert Label -string "$USB_AIRPRINT_LABEL" "$staging"
     plutil -insert ProgramArguments -array "$staging"
     # This must still work after the app and its helpers have been removed.
+    clean_pdf='set -eu
+[ ! -e "$1" ] && [ ! -L "$1" ] || exit 0
+link="$HOME/Library/PDF Services/M1520D 本次打印.app"
+if [ -L "$link" ] && [ "$(/usr/bin/readlink "$link")" = "$1" ]; then
+    /bin/rm "$link"
+fi'
     clean='set -eu
 export LC_ALL=C
 unset CUPS_SERVER IPP_PORT
@@ -189,10 +195,24 @@ link="/Library/Image Capture/Devices/io.github.m1520d.settings.ica.app"
 if [ -L "$link" ] && [ "$(/usr/bin/readlink "$link")" = "$app/Contents/PlugIns/M1520D-Scanner.app" ]; then
     /bin/rm "$link"
 fi
+# A PDF Services link belongs to its user. Drop privileges before touching
+# a home directory, including homes outside /Users.
+if accounts=$(/usr/bin/dscl . -list /Users UniqueID); then
+    printf "%s\n" "$accounts" | while read -r account uid; do
+        case "$account" in ""|_*) continue ;; esac
+        case "$uid" in ""|*[!0-9]*) continue ;; esac
+        [ "$uid" -ge 500 ] && [ "$uid" -lt 2147483647 ] || continue
+        /usr/bin/sudo -n -H -u "#$uid" -- /bin/sh -c "$4" m1520d-pdf-cleanup "$app" ||
+            echo "Could not clean the M1520D PDF Services link for uid $uid." >&2
+    done
+else
+    echo "Could not enumerate users for M1520D PDF Services cleanup." >&2
+fi
+check_absent
 /bin/rm -f "$2"
 /bin/launchctl bootout "$3"'
     index=0
-    for argument in /bin/sh -c "$clean" m1520d-airprint "$QUEUE" "$USB_AIRPRINT_PLIST" "$USB_AIRPRINT_SERVICE"; do
+    for argument in /bin/sh -c "$clean" m1520d-airprint "$QUEUE" "$USB_AIRPRINT_PLIST" "$USB_AIRPRINT_SERVICE" "$clean_pdf"; do
         plutil -insert "ProgramArguments.$index" -string "$argument" "$staging"
         index=$((index + 1))
     done

@@ -72,7 +72,16 @@ case "$cmd" in
             asuser) fail_once migrate ;;
             *) exit 94 ;;
         esac ;;
-    sudo) case "$*" in
+    dscl) printf '%s\n' 'standard 501' 'second 502' 'third 503' 'root 0' '_daemon 504' ;;
+    sudo) if [ "$1" = -n ]; then
+              [ "$2" = -H ] && [ "$3" = -u ] && [ "$5" = -- ]
+              case "$4" in "#501"|"#502"|"#503") ;; *) exit 96 ;; esac
+              account_home="$FAKE_ROOT/home-${4#\#}"
+              shift 5
+              HOME="$account_home" "$@"
+              exit $?
+          fi
+          case "$*" in
               *legacy-defaults*) for group do :; done
                   if [ -f "legacy-$group" ]; then cat "legacy-$group"; fi ;;
               *) cat legacy ;;
@@ -105,7 +114,7 @@ class Registration(unittest.TestCase):
                      "readlink hexdump awk mktemp basename").split():
             (self.bin / name).symlink_to(shutil.which(name, path="/usr/bin:/bin"))
         for name in ("id stat lpstat lpinfo lpoptions cupsctl ipptool lpadmin lp launchctl "
-                     "codesign cupstestppd chown sudo osascript").split():
+                     "codesign cupstestppd chown sudo osascript dscl").split():
             path = self.bin / name
             path.write_text(STUB)
             path.chmod(0o700)
@@ -122,7 +131,7 @@ class Registration(unittest.TestCase):
         for prefix in ("/Applications/", "/Library/LaunchDaemons/", "/Library/Image Capture/",
                        "/Library/Printers/", "/etc/cups/ppd/", "/var/run/"):
             script = script.replace(prefix, str(self.root) + prefix)
-        script = re.sub(r"/(?:usr/)?s?bin/(lp\w*|cupsctl|ipptool|launchctl|osascript|sudo)\b",
+        script = re.sub(r"/(?:usr/)?s?bin/(lp\w*|cupsctl|ipptool|launchctl|osascript|sudo|dscl)\b",
                         str(self.bin) + r"/\1", script)
         return script
 
@@ -244,6 +253,7 @@ class Registration(unittest.TestCase):
         program = self.configuration(True)[2]
         legacy = self.isolate("scripts/setup.sh")
         self.assertIn("clean='" + program + "'", legacy)
+        self.assertIn("clean_pdf='" + self.configuration(True)[-1] + "'", legacy)
 
     def test_remove_when_off(self):
         self.install()
@@ -269,6 +279,29 @@ class Registration(unittest.TestCase):
         (self.root / "jobs").write_text("")
         self.next_boot()
         self.assertFalse(self.route.exists() or self.link.is_symlink() or self.plist.exists() or self.loaded.exists())
+
+    def test_pdf_links_after_uninstall(self):
+        self.install()
+        self.mode("serve")
+        args = self.configuration(False)
+        links = []
+        for uid in (501, 502, 503, 504):
+            link = self.root / f"home-{uid}/Library/PDF Services/M1520D 本次打印.app"
+            link.parent.mkdir(parents=True)
+            links.append(link)
+        ours, foreign, regular, daemon = links
+        ours.symlink_to(self.app)
+        foreign.symlink_to("another workflow.app")
+        regular.write_text("Keep this file")
+        daemon.symlink_to(self.app)
+        self.execute(*args)
+        self.assertTrue(ours.is_symlink())
+        self.app.rename(self.root / "Trash")
+        self.execute(*args)
+        self.assertFalse(ours.is_symlink())
+        self.assertEqual(os.readlink(foreign), "another workflow.app")
+        self.assertEqual(regular.read_text(), "Keep this file")
+        self.assertTrue(daemon.is_symlink())
 
     def test_validated_legacy_defaults_and_shared_reads(self):
         (self.root / "legacy-tone").write_text("42 -1 0 2")
