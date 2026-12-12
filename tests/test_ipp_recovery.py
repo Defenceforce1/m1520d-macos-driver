@@ -7,11 +7,13 @@ import socket
 import subprocess
 import tempfile
 import time
+from urllib.request import urlopen
 
 # The executable and URF generator are fixed make targets; no live queue is used.
 binary = Path("build/test-ipp-server").resolve()
 generator = Path("build/test-ipp-raster").resolve()
-run = Path(tempfile.mkdtemp(prefix="m1520d-ipp-test-"))
+workspace = tempfile.TemporaryDirectory(prefix="m1520d-ipp-test-")
+run = Path(workspace.name)
 fixture = run / "test.urf"
 subprocess.run([generator, fixture], check=True)
 spool, output, state = (run/name for name in ("spool", "output", "state"))
@@ -40,12 +42,12 @@ def eventually(predicate, timeout=16):
         time.sleep(0.20)
     raise AssertionError(f"condition timed out: {run}")
 
-def request(operation, attrs="", job="", expected="successful-ok", body=None):
+def request(operation, attrs="", job="", expected="successful-ok", body=None, language="en"):
     spec = run/"request.test"
     template = f"""{{ OPERATION {operation}
     GROUP operation-attributes-tag
     ATTR charset attributes-charset utf-8
-    ATTR language attributes-natural-language en
+    ATTR language attributes-natural-language {language}
     ATTR uri printer-uri $uri
     ATTR name requesting-user-name audit
     {attrs}
@@ -120,12 +122,43 @@ with serve(8) as current:
         eventually(lambda: get_state(job) == "completed")
         assert stream().count(starts) == index, fallback
     print("Fallback query succeeds after one STALL; plain device ID and scanner homing case behave as intended", flush=True)
+    capabilities = request("Get-Printer-Attributes")
+    for attribute, values in {
+        "document-format-supported": ["image/urf", "image/pwg-raster"],
+        "urf-supported": ["W8", "PQ3-4-5", "RS600-1200"],
+        "media-supported": ["iso_a4_210x297mm", "iso_a5_148x210mm"],
+        "media-type-supported": ["stationery-recycled", "stationery-heavyweight"],
+        "sides-default": ["two-sided-long-edge"],
+        "sides-supported": ["one-sided", "two-sided-long-edge", "two-sided-short-edge"],
+        "print-quality-supported": [],
+    }.items():
+        line = next((line for line in capabilities.splitlines() if line.strip().startswith(attribute + " (")), "")
+        assert line and all(value in line for value in values), (attribute, line)
+    for language, label in (("en", "Recycled Paper"), ("zh-cn", "再生纸")):
+        attributes = request("Get-Printer-Attributes", language=language)
+        strings = re.search(r"printer-strings-uri \(uri\) = (http://[^\s]+)", attributes)
+        assert strings, attributes
+        with urlopen(strings[1], timeout=4) as response:
+            assert f'"media-type.stationery-recycled" = "{label}";' in response.read().decode("utf-8")
+    assert "job-presets-supported (" not in capabilities
+    quality = next(line for line in capabilities.splitlines() if "print-quality-supported (" in line)
+    assert all(value in quality for value in ("draft","normal","high")), quality
+    request("Validate-Job", "ATTR mimeMediaType document-format application/pdf",
+            expected="client-error-attributes-or-values-not-supported")
+    recycled_a4 = ("ATTR collection media-col { MEMBER collection media-size "
+                   "{ MEMBER integer x-dimension 21000 MEMBER integer y-dimension 29700 } "
+                   "MEMBER keyword media-type stationery-recycled }")
+    request("Validate-Job", body["mime"],
+            f"{duplex}\n{recycled_a4}\nATTR enum print-quality 4\nATTR integer copies 2")
+    print("Driverless IPP advertises media and duplex capabilities and accepts recycled A4 duplex", flush=True)
     incorrect = ["ATTR keyword media iso_a5_148x210mm",
                  "ATTR keyword media-type labels",
                  "ATTR collection media-col { MEMBER keyword media-type stationery-heavyweight }",
                  "ATTR collection media-col { MEMBER collection media-size { MEMBER integer x-dimension 14800 MEMBER integer y-dimension 21000 } }"]
     size = len(stream())
     for combination in incorrect:
+        request("Validate-Job", body["mime"], combination)
+        request("Validate-Job", body["mime"], "ATTR keyword sides one-sided\n" + combination)
         settings = f"{duplex}\n{combination}"
         request("Validate-Job", body["mime"], settings, "client-error-attributes-or-values-not-supported")
         request("Create-Job", "", settings, "client-error-attributes-or-values-not-supported")
@@ -147,9 +180,40 @@ mode("ready")
 with serve(8):
     time.sleep(1.25)
     assert len(stream()) == partial
-    final = submit(duplex)
+    native_client = Path("build/test-ipp-native-client").resolve()
+    result = subprocess.run([native_client, uri, fixture], env=env, capture_output=True, text=True, timeout=12)
+    assert result.returncode == 0, result.stderr + result.stdout
+    final = int(result.stdout)
     eventually(lambda: get_state(final) == "completed")
-    assert b"@PJL SET DUPLEX=ON" in stream()[partial:]
+    job_stream = stream()[partial:]
+    assert b"@PJL SET DUPLEX=ON" in job_stream
+    assert b"@PJL SET COPIES=2" in job_stream
+    assert b"\x1bLH@sp\x02\x02" in job_stream  # LHPL recycled media type
     assert stream().count(starts) == 14
-    print("A partial USB write was not replayed after restart; valid A4 duplex completed", flush=True)
-print(run)
+    page_marker = b"\x1bLH@sp"
+    assert job_stream.count(page_marker) == 2  # one logical side plus a white back
+    for pages in (2, 3, 4):
+        path = run / f"duplex-{pages}.urf"
+        subprocess.run([generator, path, "urf", "two-sided-long-edge", str(pages)], check=True)
+        before = len(stream())
+        receipt = request("Print-Job", body["mime"], duplex, body=path)
+        job = int(re.search(r"job-id \(integer\) = (\d+)", receipt)[1])
+        eventually(lambda: get_state(job) == "completed")
+        sides = stream()[before:].split(page_marker)[1:]
+        assert len(sides) == pages + pages % 2, (pages, len(sides))
+        if pages == 3:
+            # The generated second page is already blank; compare complete
+            # encoded data up to the final end-of-job command.
+            assert sides[1] == sides[3].split(b"\x1b%-12345X@PJL EOJ")[0]
+    print("Odd duplex jobs padded once, even jobs unchanged; final back is white", flush=True)
+    print("A partial USB write was not replayed; recycled A4 duplex and two copies reached the USB backend", flush=True)
+    for settings, expected in [("", True), ("ATTR keyword sides one-sided", False),
+                               ("ATTR keyword sides two-sided-short-edge", True),
+                               ("ATTR collection media-col { MEMBER keyword media-type stationery-heavyweight }", False)]:
+        before = len(stream())
+        receipt = request("Print-Job", body["mime"], settings, body=run / "duplex-2.urf")
+        job = int(re.search(r"job-id \(integer\) = (\d+)", receipt)[1])
+        eventually(lambda: get_state(job) == "completed")
+        assert (b"@PJL SET DUPLEX=ON" in stream()[before:]) == expected, settings
+    print("Default duplex, explicit simplex/short edge and heavyweight fallback OK", flush=True)
+workspace.cleanup()

@@ -4,10 +4,10 @@ CC = xcrun clang
 CFLAGS = -std=c11 -O2 -Wall -Wextra -Werror -arch arm64 -mmacosx-version-min=$(TARGET)
 # Do not ship absolute archive and source paths in the Mach-O debug map.
 HELPER_LDFLAGS = -Wl,-S
+build/m1520d-airprint-rc build/m1520d-airprint-qa build/test-ipp-server: CFLAGS += -Wl,-dead_strip,-x
 PAPPL = $(DEPS)/pappl
 USB = $(DEPS)/libusb-1.0.30
-SSL = $(DEPS)/openssl-3.5.10
-LIBRARIES = $(PAPPL)/pappl/libpappl.a $(USB)/libusb/.libs/libusb-1.0.a $(SSL)/libssl.a $(SSL)/libcrypto.a
+LIBRARIES = $(PAPPL)/pappl/libpappl.a $(USB)/libusb/.libs/libusb-1.0.a
 USB_STATUS = src/usb-status.c src/printer-status.c
 USB_STATUS_HEADERS = src/usb.h src/printer-status.h
 SCAN_STATUS = src/printer-status.c src/scan/CaptureResult.h $(USB_STATUS_HEADERS) $(PAPPL)/pappl/pappl.h
@@ -25,7 +25,9 @@ all: build/m1520d-printer build/m1520d-device-info
 deps:
 	MACOSX_DEPLOYMENT_TARGET=$(TARGET) ./scripts/build-deps.sh '$(DEPS)'
 
-build/m1520d-printer: $(SOURCES) $(ENCODER_HEADERS) $(USB_STATUS_HEADERS) $(LIBRARIES) Makefile
+build/m1520d-airprint-qa build/test-ipp-server: CFLAGS += -DAIRPRINT_NAME='"M1520D AirPrint Candidate"'
+build/m1520d-airprint-rc: CFLAGS += -DAIRPRINT_NAME='"Lenovo M1520D"'
+build/m1520d-airprint-rc build/m1520d-airprint-qa build/m1520d-printer: $(SOURCES) $(ENCODER_HEADERS) $(USB_STATUS_HEADERS) $(LIBRARIES) Makefile
 	mkdir -p build
 	$(CC) $(CFLAGS) -I'$(PAPPL)' -I'$(USB)/libusb' -Ivendor/jbig $(SOURCES) \
 	    $(foreach library,$(LIBRARIES),'$(library)') -lcups -lpam -lz $(FRAMEWORKS) $(HELPER_LDFLAGS) -o $@
@@ -202,16 +204,48 @@ build/test-scan-export: tests/test_scan_export.swift src/scan/ScanRaster.swift s
 	xcrun swiftc -swift-version 5 -module-cache-path build/swift-module-cache -O \
 	    -target arm64-apple-macosx$(TARGET) $^ -o $@
 .PHONY: test-ipp-recovery
-test-ipp-recovery: build/test-ipp-server build/test-ipp-raster
+test-ipp-recovery: build/test-ipp-server build/test-ipp-raster build/test-ipp-native-client
 	python3 tests/test_ipp_recovery.py
 
-build/test-ipp-server: tests/ipp_mock_main.c tests/fake_libusb.c $(SOURCES) $(ENCODER_HEADERS) $(USB_STATUS_HEADERS) $(LIBRARIES)
+build/test-ipp-server: tests/ipp_mock_main.c tests/fake_libusb.c $(SOURCES) $(ENCODER_HEADERS) $(USB_STATUS_HEADERS) $(LIBRARIES) Makefile
 	mkdir -p build
 	$(CC) $(CFLAGS) -Isrc -I'$(PAPPL)' -I'$(USB)/libusb' -Ivendor/jbig \
 	    tests/ipp_mock_main.c tests/fake_libusb.c $(filter-out src/main.c,$(SOURCES)) \
-	    '$(PAPPL)/pappl/libpappl.a' '$(SSL)/libssl.a' '$(SSL)/libcrypto.a' \
+	    '$(PAPPL)/pappl/libpappl.a' \
 	    -lcups -lpam -lz $(FRAMEWORKS) -o $@
 
 build/test-ipp-raster: tests/ipp_raster_fixture.c
 	mkdir -p build
 	$(CC) $(CFLAGS) $< -lcups -o $@
+
+build/test-ipp-native-client: tests/ipp_native_client.c
+	mkdir -p build
+	$(CC) $(CFLAGS) $< -lcups -o $@
+
+build/airprint-rc-settings build/airprint-qa-settings: $(SETTINGS_SOURCES) $(SETTINGS_TONE) src/settings/module.modulemap Makefile
+	mkdir -p build
+	xcrun swiftc -swift-version 5 -D AIRPRINT $(if $(filter build/airprint-qa-settings,$@),-D AIRPRINT_QA) -module-cache-path build/swift-module-cache -O \
+	    -target arm64-apple-macosx$(TARGET) -I src/settings $(SETTINGS_SOURCES) $(SETTINGS_TONE) -o $@
+
+build/airprint-qa-scan: tests/airprint_qa_scan.m
+	mkdir -p build
+	$(CC) $(CFLAGS) -fobjc-arc $< -framework Foundation -framework ImageCaptureCore \
+	    -framework ImageIO -framework CoreGraphics -o $@
+
+.PHONY: test-airprint-package
+test-airprint-package: settings-native build/airprint-qa-settings build/m1520d-airprint-qa build/test-ipp-server build/airprint-qa-scan
+	./build/airprint-qa-scan --self-test
+	python3 tests/test_airprint_package.py
+
+.PHONY: airprint-rc test-airprint-rc
+airprint-rc: settings-native build/airprint-rc-settings build/m1520d-airprint-rc
+
+test-airprint-rc: airprint-rc build/test-print-defaults
+	./build/test-print-defaults
+	python3 tests/test_airprint_upgrade.py
+	python3 tests/test_airprint_cleanup.py
+
+build/test-print-defaults: tests/test_print_defaults.swift $(SETTINGS_SOURCES) $(SETTINGS_TONE) src/settings/module.modulemap Makefile
+	mkdir -p build
+	xcrun swiftc -swift-version 5 -D AIRPRINT -D PRINT_MODEL_TEST -module-cache-path build/swift-module-cache \
+	    -target arm64-apple-macosx$(TARGET) -I src/settings $(SETTINGS_SOURCES) $(SETTINGS_TONE) $< -o $@

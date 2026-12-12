@@ -1,15 +1,19 @@
 import AppKit
 import SwiftUI
 
+#if !PRINT_MODEL_TEST
 @main
+#endif
 struct SettingsApp: App {
     @NSApplicationDelegateAdaptor(PrintWorkflowDelegate.self) private var workflow
-    @StateObject private var scanModel = MultiPageScanModel(
-        binary: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/m1520d-capture")
-    )
-    @StateObject private var copyModel = CopyJobModel(
-        binary: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/m1520d-capture")
-    )
+    #if AIRPRINT
+    private static let capture = Bundle.main.bundleURL.appendingPathComponent(
+        "Contents/PlugIns/M1520D-Scanner.app/Contents/MacOS/m1520d-capture")
+    #else
+    private static let capture = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/m1520d-capture")
+    #endif
+    @StateObject private var scanModel = MultiPageScanModel(binary: SettingsApp.capture)
+    @StateObject private var copyModel = CopyJobModel(binary: SettingsApp.capture)
 
     var body: some Scene {
         Window("M1520D 设置", id: "print-settings") {

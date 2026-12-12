@@ -1,60 +1,41 @@
-# 构建与分发
+# 从源码构建 1.0.0
 
-## 原生安装包
-
-在 Apple 芯片 Mac 上安装 Xcode 命令行工具，在仓库根目录运行以下命令。
+在 Apple 芯片 Mac 上安装 Xcode 命令行工具，检出 `v1.0.0` 或解压该版本的源码。在项目根目录执行以下命令。构建脚本要求输出文件尚不存在。
 
 ```sh
 make deps
-make settings-native
-./scripts/build-native-installer.sh ./M1520D.pkg
-make test test-status test-cups-duplex test-usb-registration test-scan-native
+make -j4 airprint-rc
+pkg="$PWD/build/Lingxiang-M1520D-Print-Scan-macOS-arm64-1.0.0.pkg"
+sh scripts/build-native-installer.sh --airprint-rc "$pkg"
+shasum -a 256 "$pkg"
 ```
 
-## IPP 工具与回归
+`airprint-rc` 是 1.0.0 正式版使用的构建目标。它采用日常 App 标识、正式队列和构建号 43。安装器会把中间目录中的旧滤镜和 PPD 替换为隔空打印服务，扫描和复印共用 ICA 模块内的采集程序。请使用生成的安装包，不要直接复制中间目录中的 App。
 
-在 Apple 芯片 Mac 上安装 Xcode 命令行工具后，在项目目录运行：
+`make deps` 下载 libusb 1.0.30 并校验 SHA-256，检出指定提交的 PAPPL 1.4.13，按顺序应用仓库内的补丁。打印传输使用系统 libcups，不编译网页证书编辑功能，无需单独构建 OpenSSL。
+
+## 隔离回归
+
+在上述同一终端运行以下命令。测试使用模拟 USB、临时目录或回环服务，不需要安装驱动或提交实机作业。
 
 ```sh
-make deps
-make all scan settings
-make test test-status
-./build/m1520d-printer probe
+RC_PKG="$pkg" make -j4 \
+  test-airprint-rc test-airprint-package test-ipp-recovery test-scan-native \
+  test-status test test-scan-export test-scan-retention
 ```
 
-可在安装前启动一个临时 IPP 服务：
+- 安装和迁移测试覆盖新装、覆盖升级、重复安装、失败回滚和卸载保护。
+- 打印测试覆盖 IPP 属性、USB 输出、双面与份数、异常恢复和耗材状态。
+- 扫描测试覆盖 ICA 交付、取消与重连、图像处理及 PDF 导出。真实窗口和纸面结果见[验收记录](1.0.0-airprint-acceptance.md)。
+
+## 核验安装包
+
+发布附件中的 App 使用本地签名，安装包未经 Developer ID 签名或 Apple 公证。下载同一版本的安装包和 `.sha256` 文件，在下载目录执行以下命令。
 
 ```sh
-./build/m1520d-printer serve ./build/temporary-spool 28631
+shasum -a 256 -c Lingxiang-M1520D-Print-Scan-macOS-arm64-1.0.0.pkg.sha256
 ```
 
-在另一个终端验证 IPP 可达性：
+校验文件对应 GitHub 上的确切附件。本地重新打包可能因归档时间等信息产生不同的文件哈希。要比较实际安装内容，可分别使用 `pkgutil --expand-full` 解包，核对 Payload、Scripts 和 PackageInfo。不要分发从本机取得的原厂图标。
 
-```sh
-ipptool -t ipp://127.0.0.1:28631/ipp/print /usr/share/cups/ipptool/get-printer-attributes.test
-```
-
-`tests/test_document.py` 可生成带页码标签的 A4 测试 PDF。`make test` 检查纸张尺寸、类型和两档分辨率的 LHPL 报文，以及亮度调节、各灰阶段和黑白端点。`make test-status` 检查 IEEE 1284 状态报文中的故障、碳粉与硒鼓百分比、累计打印页数和缺失字段，也用模拟 USB 核对休眠回读和两类耗材复位。运行 `./build/m1520d-device-info` 可直接读取 JSON，其中 `-1` 表示设备未提供该数值。
-
-## 正式分发
-
-原生包可通过以下命令使用钥匙串中的两张 Developer ID 证书签名并公证。生成的包可作为 GitHub Release 附件分发，随版本提供 SHA-256。
-
-```sh
-make settings-native
-./scripts/build-native-installer.sh --notarize \
-  'Developer ID Application: Your Name (TEAMID)' \
-  'Developer ID Installer: Your Name (TEAMID)' m1520d-notary ./M1520D.pkg
-```
-
-### 旧版 ZIP 与 DMG
-
-社区 ZIP 中的应用使用临时签名。要制作正式签名的 DMG，准备有效的 Developer ID Application 签名证书，以及通过 `xcrun notarytool store-credentials` 保存在钥匙串的公证配置。对解压后的完整安装包运行以下命令，输出路径放在安装包目录之外。
-
-```sh
-./scripts/notarize-release.sh ./m1520d-macos-driver-0.18.1-arm64 \
-  ./m1520d-macos-driver-0.18.1-arm64.dmg \
-  'Developer ID Application: Your Name (TEAMID)' m1520d-notary
-```
-
-脚本为应用、内置工具和独立可执行文件签名，提交 DMG 公证，贴附并验证票据。Apple 接受公证后才生成目标文件。[Apple 公证文档](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+旧版本的构建方式见 [0.19.11 构建指南](https://github.com/Defenceforce1/m1520d-macos-driver/blob/v0.19.11/docs/build.md)。

@@ -95,6 +95,30 @@ struct JobPaper: Hashable {
         Self.sizes.firstIndex(of: self).map { Self.millimeters[$0] }
     }
 
+    func ippMediaOption(stock: String) -> String? {
+        let paperType: String
+        switch stock {
+        case "Stationery": paperType = "stationery"
+        case "StationeryRecycled": paperType = "stationery-recycled"
+        case "StationeryHeavyweight": paperType = "stationery-heavyweight"
+        case "Labels": paperType = "labels"
+        default: return nil
+        }
+        let dimensions: CGSize
+        if let standard = dimensionsMM {
+            dimensions = standard
+        } else {
+            guard size.hasPrefix("Custom."), size.hasSuffix("mm") else { return nil }
+            let parts = size.dropFirst("Custom.".count).dropLast(2).split(separator: "x")
+            guard parts.count == 2, let width = Double(parts[0]), let height = Double(parts[1]),
+                  (100...215.9).contains(width), (127...297).contains(height) else { return nil }
+            dimensions = CGSize(width: width, height: height)
+        }
+        let width = Int((dimensions.width * 100).rounded())
+        let height = Int((dimensions.height * 100).rounded())
+        return "media-col={media-size={x-dimension=\(width) y-dimension=\(height)} media-type=\(paperType)}"
+    }
+
     static func forDocument(_ document: PDFDocument) -> JobPaper {
         guard let bounds = document.page(at: 0)?.bounds(for: .mediaBox) else { return sizes[0] }
         let dimensions = [bounds.width, bounds.height].sorted().map { $0 * 25.4 / 72 }
@@ -114,18 +138,43 @@ struct JobPaper: Hashable {
 }
 
 enum NativePrintQueue {
+    #if AIRPRINT_QA
+    static let name = "M1520D_AirPrint_Candidate"
+    static let title = "M1520D AirPrint Candidate"
+    #elseif AIRPRINT
+    static let name = "Lenovo_M1520D_Native"
+    static let title = "Lenovo M1520D"
+    #else
     private static let test = Bundle.main.bundleIdentifier == "io.github.m1520d.settings.install-test"
     static let name = test ? "Lenovo_M1520D_Install_Test" : "Lenovo_M1520D_Native"
     static let title = test ? "Lenovo M1520D Install Test" : "Lenovo M1520D"
+    #endif
+
+    enum Connection {
+        case usb, ipp
+    }
 
     static func isConfigured() async throws -> Bool {
+        try await connection() != nil
+    }
+
+    static func connection() async throws -> Connection? {
         let route = try await runSettingsCommand(URL(fileURLWithPath: "/usr/bin/lpstat"), arguments: ["-v", name])
         // lpstat may localize the prefix even when invoked from a system app.
-        guard let scheme = route.range(of: "://") else { return false }
+        guard let scheme = route.range(of: "://") else { return nil }
         let prefix = route[..<scheme.lowerBound].split { $0.isWhitespace || $0 == ":" || $0 == "：" }.last
         let address = route[scheme.upperBound...]
-        if prefix == "ipp" { return address == "127.0.0.1:18631/ipp/print" }
-        return prefix == "usb" && address.hasPrefix("Lenovo/M1520D?")
+        #if AIRPRINT
+        guard let prefix, prefix == "dnssd" || prefix == "ipp",
+              let helper = Bundle.main.url(forResource: "setup", withExtension: "sh"),
+              try await runSettingsCommand(URL(fileURLWithPath: "/bin/sh"),
+                  arguments: [helper.path, "bound-uri"]) == String(prefix) + "://" + address else { return nil }
+        return .ipp
+        #else
+        if prefix == "ipp", address == "127.0.0.1:18631/ipp/print" { return .ipp }
+        if prefix == "usb", address.hasPrefix("Lenovo/M1520D?") { return .usb }
+        return nil
+        #endif
     }
 }
 
@@ -138,7 +187,15 @@ final class PrintJobModel: ObservableObject {
     @Published var stock = "Stationery"
     @Published var quality = 4
     @Published var copies = 1
+    #if AIRPRINT
+    @Published private var selectedSides = "two-sided-long-edge"
+    var sides: String {
+        get { canDuplex ? selectedSides : "one-sided" }
+        set { selectedSides = newValue }
+    }
+    #else
     @Published var sides = "one-sided"
+    #endif
     @Published var toner = JobOverride.useSaved
     @Published var rotate = JobOverride.useSaved
     @Published var skipBlank = JobOverride.useSaved
@@ -210,7 +267,11 @@ final class PrintJobModel: ObservableObject {
         stock = "Stationery"
         quality = 4
         copies = 1
+        #if AIRPRINT
+        selectedSides = "two-sided-long-edge"
+        #else
         sides = "one-sided"
+        #endif
         toner = .useSaved
         rotate = .useSaved
         skipBlank = .useSaved
@@ -259,9 +320,20 @@ final class PrintJobModel: ObservableObject {
             title.append(character)
         }
         do {
-            guard try await NativePrintQueue.isConfigured() else {
+            guard let connection = try await NativePrintQueue.connection() else {
                 message = "找不到本机 M1520D 打印队列。请检查驱动安装。"
                 return
+            }
+            let paperArguments: [String]
+            switch connection {
+            case .usb:
+                paperArguments = ["-o", "media=\(paper.size)", "-o", "MediaType=\(stock)"]
+            case .ipp:
+                guard let media = paper.ippMediaOption(stock: stock) else {
+                    message = "当前纸张设置无法通过隔空打印提交。"
+                    return
+                }
+                paperArguments = ["-o", media]
             }
             let effectiveSides = sides
             var submittedFile = file
@@ -294,9 +366,8 @@ final class PrintJobModel: ObservableObject {
             guard !shouldCancel() else { return }
             let reply = try await runSettingsCommand(URL(fileURLWithPath: "/usr/bin/lp"), arguments: [
                 "-d", NativePrintQueue.name, "-t", title + suffix, "-n", String(copies),
-                "-o", "media=\(paper.size)", "-o", "MediaType=\(stock)", "-o", "print-quality=\(quality)",
-                "-o", "sides=\(effectiveSides)", submittedFile.path,
-            ])
+                "-o", "print-quality=\(quality)", "-o", "sides=\(effectiveSides)",
+            ] + paperArguments + [submittedFile.path])
             let skipped = removed > 0 ? "已跳过 \(removed) 页空白。 " : ""
             message = rewriteWarning + skipped + "已提交到打印队列。\(reply)"
             clearDocument()
@@ -355,7 +426,9 @@ struct PrintJobView: View {
             .background(.bar)
         }
         .frame(minWidth: 710, minHeight: 490)
+        #if !AIRPRINT
         .onChange(of: model.canDuplex) { if !model.canDuplex { model.sides = "one-sided" } }
+        #endif
     }
 
     @ViewBuilder private var documentPreview: some View {

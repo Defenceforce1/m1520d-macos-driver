@@ -1,0 +1,27 @@
+--- a/pappl/system.h
++++ b/pappl/system.h
+@@ -68,6 +68,7 @@
+   PAPPL_SOPTIONS_WEB_REMOTE = 0x0080,		// Allow remote queue management (vs. localhost only)
+   PAPPL_SOPTIONS_WEB_SECURITY = 0x0100,		// Enable the user/password settings page
+   PAPPL_SOPTIONS_WEB_TLS = 0x0200,		// Enable the TLS settings page
++  PAPPL_SOPTIONS_EXTERNAL_DNSSD = 0x0800, // A separate publisher advertises the printer name
+   PAPPL_SOPTIONS_NO_TLS = 0x0400		// Disable TLS support @since PAPPL 1.1@
+ };
+ typedef unsigned pappl_soptions_t;	// Bitfield for system options
+--- a/pappl/printer-ipp.c
++++ b/pappl/printer-ipp.c
+@@ -352,7 +352,13 @@
+     ippAddInteger(client->response, IPP_TAG_PRINTER, IPP_TAG_INTEGER, "printer-darkness-configured", data->darkness_configured);
+ 
+   if (!ra || cupsArrayFind(ra, "printer-dns-sd-name"))
+-    ippAddString(client->response, IPP_TAG_PRINTER, IPP_TAG_NAME, "printer-dns-sd-name", NULL, printer->dns_sd_name ? printer->dns_sd_name : "");
++  {
++    // launchd owns the Bonjour registration even while the IPP server sleeps.
++    const char *name = printer->dns_sd_name;
++    if (!name && (printer->system->options & PAPPL_SOPTIONS_EXTERNAL_DNSSD))
++      name = printer->name;
++    ippAddString(client->response, IPP_TAG_PRINTER, IPP_TAG_NAME, "printer-dns-sd-name", NULL, name ? name : "");
++  }
+ 
+ //  _papplRWLockRead(client->system);
+   _papplSystemExportVersions(client->system, client->response, IPP_TAG_PRINTER, ra);

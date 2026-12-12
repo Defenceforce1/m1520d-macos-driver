@@ -24,7 +24,14 @@
 #define LOG_SIZE_LIMIT (2U * 1024U * 1024U)
 #define MODEL "Lenovo M1520D"
 #define DRIVER "lenovo-m1520d"
+#ifndef AIRPRINT_NAME
 #define AIRPRINT_NAME MODEL " (AirPrint)"
+#define QUEUE_NAME MODEL
+#else
+// Match printer-info and printer-name to the Bonjour instance, while
+// preserving the hardware identity used by the AirPrint PPD generator.
+#define QUEUE_NAME AIRPRINT_NAME
+#endif
 #define ROTATE_OPTION "m1520d-rotate-180"
 #define SKIP_BLANK_OPTION "m1520d-skip-blank-pages"
 #define TONER_SAVE_OPTION "m1520d-toner-save"
@@ -40,6 +47,18 @@ static const struct {
     {M1520D_PAPER_THICK, "stationery-heavyweight"},
     {M1520D_PAPER_LABELS, "labels"},
 };
+
+static const char media_strings_en[] =
+    "\"media-type.stationery\" = \"Plain Paper\";\n"
+    "\"media-type.stationery-recycled\" = \"Recycled Paper\";\n"
+    "\"media-type.stationery-heavyweight\" = \"Heavyweight Paper\";\n"
+    "\"media-type.labels\" = \"Labels\";\n";
+
+static const char media_strings_zh[] =
+    "\"media-type.stationery\" = \"普通纸\";\n"
+    "\"media-type.stationery-recycled\" = \"再生纸\";\n"
+    "\"media-type.stationery-heavyweight\" = \"厚纸\";\n"
+    "\"media-type.labels\" = \"标签纸\";\n";
 
 static bool write_device(void *opaque, const void *data, size_t length)
 {
@@ -269,7 +288,19 @@ static bool end_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_
     struct raster_job *state = papplJobGetData(job);
     bool ok = true;
     if (state->started) {
-        ok = !m1520d_usb_failed(device) && lhpl_end_job(write_device, device);
+        // Some AirPrint clients supply the back already. Complete only a
+        // pending front, without counting the synthetic back as a document page.
+        ok = !m1520d_usb_failed(device);
+        if (ok && state->duplex && !state->failed && !papplJobIsCanceled(job) &&
+            papplJobGetState(job) == IPP_JSTATE_PROCESSING &&
+            (papplJobGetImpressionsCompleted(job) & 1)) {
+            unsigned char *back = calloc(state->media.raster_height, state->stride);
+            ok = back && lhpl_print_page(write_device, device, &state->media, state->x_dpi,
+                state->paper_type, back);
+            free(back);
+        }
+        if (!m1520d_usb_failed(device))
+            ok = lhpl_end_job(write_device, device) && ok;
         papplDeviceFlush(device);
         if (m1520d_usb_failed(device)) {
             report_usb_error(job);
@@ -335,7 +366,7 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
     driver->duplex = PAPPL_DUPLEX_NORMAL;
     driver->sides_supported = PAPPL_SIDES_ONE_SIDED | PAPPL_SIDES_TWO_SIDED_LONG_EDGE |
         PAPPL_SIDES_TWO_SIDED_SHORT_EDGE;
-    driver->sides_default = PAPPL_SIDES_ONE_SIDED;
+    driver->sides_default = PAPPL_SIDES_TWO_SIDED_LONG_EDGE;
     driver->left_right = driver->bottom_top = M1520D_MARGIN_100TH_MM;
     driver->num_media = (int)m1520d_media_count;
     for (size_t idx = 0; idx < m1520d_media_count; ++idx)
@@ -361,6 +392,8 @@ static bool driver_callback(pappl_system_t *system, const char *name, const char
     *attributes = ippNew();
     if (*attributes == NULL)
         return false;
+    // Expose quality as a standard setting only. Advertising the same
+    // values as job presets creates a second submenu in Apple's print panel.
     for (size_t i = 0; i < M1520D_TONE_BANDS; ++i) {
         char name[64];
         snprintf(name, sizeof(name), "%s-default", m1520d_tone_names[i]);
@@ -415,9 +448,13 @@ int main(int argc, char **argv)
     if (argc == 2 && strcmp(argv[1], "probe") == 0)
         return m1520d_probe_usb() ? EXIT_SUCCESS : EXIT_FAILURE;
     bool airprint = argc > 1 && strcmp(argv[1], "airprint") == 0;
-    bool activated = argc > 1 && strcmp(argv[1], "activate") == 0;
+    // With just one launchd socket the final lookup consumes the check-in.
+    // Avoid a second lookup in local-only mode (can return ESRCH).
+    bool local_activation = argc > 1 && strcmp(argv[1], "activate-local") == 0;
+    bool shared_activation = argc > 1 && strcmp(argv[1], "activate-shared") == 0;
+    bool activated = local_activation || shared_activation || (argc > 1 && strcmp(argv[1], "activate") == 0);
     if ((argc != 3 && argc != 4) || (!airprint && !activated && strcmp(argv[1], "serve") != 0)) {
-        fprintf(stderr, "Usage: %s probe | {serve|airprint|activate} SPOOL_DIRECTORY [PORT]\n", argv[0]);
+        fprintf(stderr, "Usage: %s probe | {serve|airprint|activate|activate-local|activate-shared} SPOOL_DIRECTORY [PORT]\n", argv[0]);
         return EXIT_FAILURE;
     }
     char *end = NULL;
@@ -451,24 +488,35 @@ int main(int argc, char **argv)
             return EXIT_FAILURE;
         }
     }
-    pappl_system_t *system = papplSystemCreate(PAPPL_SOPTIONS_NO_TLS, MODEL, (int)port,
+    // launchd publishes QUEUE_NAME on our behalf. Keep PAPPL's own DNS-SD
+    // registration off and still answer the name requested by PrintCore.
+    pappl_soptions_t options = PAPPL_SOPTIONS_NO_TLS;
+    if (shared_activation)
+        options |= PAPPL_SOPTIONS_EXTERNAL_DNSSD;
+    pappl_system_t *system = papplSystemCreate(options, MODEL, (int)port,
         airprint ? "_universal,_print" : NULL, argv[2], log_to_spool ? log_path : "-", PAPPL_LOGLEVEL_INFO, NULL, false);
     if (system == NULL)
         return EXIT_FAILURE;
     papplSystemSetMaxLogSize(system, log_to_spool ? LOG_SIZE_LIMIT : 0);
-    bool listening = activated ?
+    // AirPrint clients can omit the port from Host. Use the same listening
+    // and advertised port so PAPPL's fallback URI is reachable on the LAN.
+    bool listening = shared_activation ?
+        activate_print_listener(system, "Listener", (int)port, INADDR_ANY, true) :
+        activated ?
         activate_print_listener(system, "Listener", (int)port, INADDR_LOOPBACK, true) &&
-        activate_print_listener(system, "AirPrint", AIRPRINT_PORT, INADDR_ANY, false) :
+        (local_activation || activate_print_listener(system, "AirPrint", AIRPRINT_PORT, INADDR_ANY, false)) :
         papplSystemAddListeners(system, airprint ? NULL : "127.0.0.1");
     if (!listening) {
         papplSystemDelete(system);
         return EXIT_FAILURE;
     }
     papplSystemSetMaxClients(system, 16);
+    papplSystemAddStringsData(system, "/m1520d-media-en.strings", "en", media_strings_en);
+    papplSystemAddStringsData(system, "/m1520d-media-zh.strings", "zh", media_strings_zh);
     m1520d_register_usb();
     pappl_pr_driver_t drivers[] = {{DRIVER, MODEL, M1520D_DEVICE_ID, NULL}};
     papplSystemSetPrinterDrivers(system, 1, drivers, NULL, NULL, driver_callback, NULL);
-    pappl_printer_t *printer = papplPrinterCreate(system, 1, MODEL, DRIVER,
+    pappl_printer_t *printer = papplPrinterCreate(system, 1, QUEUE_NAME, DRIVER,
         M1520D_DEVICE_ID, M1520D_URI);
     if (printer == NULL) {
         papplSystemDelete(system);

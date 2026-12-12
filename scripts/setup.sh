@@ -366,6 +366,11 @@ fi
 /bin/launchctl bootout "gui/$(id -u)/$label"
 '
     index=0
+    if [ "$mode" = serve ] && [ "${2:-}" = activate ]; then
+        program=$1
+        shift 2
+        set -- "$program" activate-local "$@"
+    fi
     for argument in /bin/sh -c "$activation" m1520d-activate "$destination" "$label" "$bundle" "$PDF_WORKFLOW" "$@"; do
         plutil -insert "ProgramArguments.$index" -string "$argument" "$staging"
         index=$((index + 1))

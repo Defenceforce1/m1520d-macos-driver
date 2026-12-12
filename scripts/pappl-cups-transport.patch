@@ -1,0 +1,43 @@
+--- a/configure
++++ b/configure
+@@ -1401,5 +1401,5 @@
+   --without-PACKAGE       do not use PACKAGE (same as --with-PACKAGE=no)
+   --with-dnssd=LIBRARY    set DNS-SD library (auto, avahi, mdnsresponder)
+-  --with-tls=...          use gnutls or openssl/libressl for TLS support
++  --with-tls=...          use cups for transport only, or gnutls/openssl for web certificates
+   --with-dsoflags=...     Specify additional DSOFLAGS
+   --with-ldflags=...      Specify additional LDFLAGS
+@@ -4545,5 +4545,5 @@
+     with_tls="yes"
+ 
+-elif test "$with_tls" != gnutls -a "$with_tls" != libressl -a "$with_tls" != openssl -a "$with_tls" != yes
++elif test "$with_tls" != gnutls -a "$with_tls" != libressl -a "$with_tls" != openssl -a "$with_tls" != yes -a "$with_tls" != cups
+ then :
+ 
+@@ -4625,5 +4625,5 @@
+ fi
+ 
+-if test $have_tls = 0
++if test $have_tls = 0 -a "$with_tls" != cups
+ then :
+ 
+--- a/configure.ac
++++ b/configure.ac
+@@ -261,8 +261,8 @@
+ AC_SUBST([PKGCONFIG_TLS])
+ 
+-AC_ARG_WITH([tls], AS_HELP_STRING([--with-tls=...], [use gnutls or openssl/libressl for TLS support]))
++AC_ARG_WITH([tls], AS_HELP_STRING([--with-tls=...], [use cups for transport only, or gnutls/openssl for web certificates]))
+ AS_IF([test "x$with_tls" = x], [
+     with_tls="yes"
+-], [test "$with_tls" != gnutls -a "$with_tls" != libressl -a "$with_tls" != openssl -a "$with_tls" != yes], [
++], [test "$with_tls" != gnutls -a "$with_tls" != libressl -a "$with_tls" != openssl -a "$with_tls" != yes -a "$with_tls" != cups], [
+     AC_MSG_ERROR([Unsupported --with-tls value "$with_tls" specified.])
+ ])
+@@ -307,5 +307,5 @@
+ ])
+ 
+-AS_IF([test $have_tls = 0], [
++AS_IF([test $have_tls = 0 -a "$with_tls" != cups], [
+     AC_MSG_ERROR([TLS support is required.])
+ ])

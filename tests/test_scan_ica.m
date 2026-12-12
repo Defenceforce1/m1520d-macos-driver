@@ -205,6 +205,18 @@ int main(void)
         assert([sizes[[a4[@"current"] unsignedIntValue]] isEqual:@1]);
 
         overviewExpected = NO;
+        // ImageCaptureCore may leave scanArea empty even after selecting A4.
+        // Never treat a zero-sized selection as permission to scan the entire bed.
+        struct CaptureProgress page = {.scanner = scanner, .device = info.icaObject};
+        int pageDPI = 0;
+        assert(!captureImage(@{@"ICAP_XRESOLUTION": @300, @"width": @0, @"height": @0},
+                             NO, &page, &pageDPI));
+        assert(pageDPI == 0);
+        NSDictionary *fullPage = @{@"ICAP_XRESOLUTION": @300, @"ICAP_PIXELTYPE": @2,
+                                   @"width": @2480, @"height": @3506};
+        CGImageRef mockPage = captureImage(fullPage, NO, &page, &pageDPI);
+        assert(mockPage && pageDPI == 300 && page.width == 2480 && page.height == 3506);
+        CGImageRelease(mockPage);
         edgeCropExpected = YES;
         NSDictionary *edgeCrop = @{@"ICAP_XRESOLUTION": @75, @"offsetX": @5094,
                                    @"offsetY": @6998, @"width": @8, @"height": @8};

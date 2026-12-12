@@ -8,10 +8,14 @@ static void set_fixture_queue_limit(pappl_printer_t *printer, int production_lim
     papplPrinterSetMaxActiveJobs(printer, limit && strcmp(limit, "12") == 0 ? 12 : production_limit);
 }
 
+// Emulate the external publisher on the loopback fixture without loading
+// a real launchd service or opening a LAN listener.
+#define papplSystemCreate(flags, ...) papplSystemCreate((flags) | PAPPL_SOPTIONS_EXTERNAL_DNSSD, __VA_ARGS__)
 #define papplPrinterSetMaxActiveJobs set_fixture_queue_limit
 #define main run_fixture_server
 #include "../src/main.c"
 #undef main
+#undef papplSystemCreate
 #undef papplPrinterSetMaxActiveJobs
 
 int main(int argc, char **argv)
