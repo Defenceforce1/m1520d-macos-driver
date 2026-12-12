@@ -104,7 +104,7 @@ def simulate(root, payload, packaged):
     generator = root/'generator'
     generator.write_text('#!/bin/sh\ncat "$HOME/airprint.ppd"\n')
     generator.chmod(0o700)
-    fixture = Path('src/cups/M1520D.ppd').read_text()
+    fixture = Path('tests/legacy-m1520d.ppd').read_text()
     if os.getenv('QA_APPLE_PPD'):
         data = Path(os.environ['QA_APPLE_PPD']).read_text()
         data = re.sub(r'^\*AP(?:ScannerUUID|ICADriver|ScannerModulePath|PrinterIconPath):.*\n','',data,flags=re.M)
@@ -140,8 +140,8 @@ def simulate(root, payload, packaged):
 
     def phase(stage, ok=True, **env):
         if stage == 'preinstall':
-            shutil.rmtree(hooks/'qa-state',ignore_errors=True)
-        run('/bin/sh',hooks/'register',stage,'airprint-rc','/',ok=ok,env=dict(os.environ, HOME=str(root),**env))
+            shutil.rmtree(hooks/'install-state',ignore_errors=True)
+        run('/bin/sh',hooks/'register',stage,'release','/',ok=ok,env=dict(os.environ, HOME=str(root),**env))
 
     def unpack(bundle=source):
         if app.exists(): shutil.rmtree(app)
@@ -213,6 +213,17 @@ def simulate(root, payload, packaged):
     expected = plistlib.loads(reg.read_bytes())
     assert expected['ProgramArguments'][0]==str(entry) and entry.resolve()==printer
     old_job = plistlib.loads(reg.read_bytes())
+    old_job['Sockets']['Listener'] = old_job['Sockets']['Listener'][0]
+    reg.write_bytes(plistlib.dumps(old_job))
+    for fail in (True, False):
+        phase('preinstall')
+        unpack()
+        if fail: (root/'reject-new').touch()
+        phase('postinstall', not fail)
+        assert plistlib.loads(reg.read_bytes()) == (old_job if fail else expected)
+        assert entry.resolve() == printer and before[0] == ppd.read_bytes()
+        assert not (settings/'.install').exists()
+    print("IPv4-only 1.0.0 upgrade and registration rollback OK")
     old_job['ProgramArguments'][0] = str(printer)
     entry.unlink()
     reg.write_bytes(plistlib.dumps(old_job))
@@ -271,6 +282,7 @@ def simulate(root, payload, packaged):
     old_ppd = before[0].replace(UUID.encode(),OLD_UUID.encode()).replace(b':18637/',b':18636/')
     info = app/'Contents/Info.plist'
     prior = plistlib.loads(info.read_bytes())
+    prior['CFBundleShortVersionString'] = '1.0.0'
     prior['CFBundleVersion'] = '40'
     info.write_bytes(plistlib.dumps(prior))
     phase('preinstall',False)  # foreign UUID
@@ -309,14 +321,14 @@ def simulate(root, payload, packaged):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp).resolve()
     pkg = root/'rc.pkg'
-    if os.environ.get('RC_PKG'):
-        pkg = Path(os.environ['RC_PKG']).resolve()
+    if os.environ.get('RELEASE_PKG'):
+        pkg = Path(os.environ['RELEASE_PKG']).resolve()
     else:
-        run('/bin/sh','scripts/build-native-installer.sh','--airprint-rc',pkg)
+        run('/bin/sh','scripts/build-native-installer.sh',pkg)
     run('pkgutil','--expand-full',pkg,root/'expanded')
     payload = root/'expanded/Payload'
     info = ElementTree.parse(root/'expanded/PackageInfo').getroot()
-    assert info.get('identifier')==ID and info.get('version')=='1.0.0.43'
+    assert info.get('identifier')==ID and info.get('version')=='1.0.1.44'
     app = payload/'Applications/M1520D.app'
     run('codesign','--verify','--deep','--strict',app)
     assert info.find(f"upgrade-bundle/bundle[@id='{ID}']") is not None
@@ -332,4 +344,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not list(payload.rglob('*.ppd')) and not list(payload.rglob('m1520d-cups-filter'))
     assert not list(payload.rglob('Launch*'))
     assert os.readlink(payload/f'Library/Image Capture/Devices/{ID}.ica.app')=='/Applications/M1520D.app/Contents/PlugIns/M1520D-Scanner.app'
-    simulate(root,payload,root/'expanded/Scripts')
+    scripts = root/'expanded/Scripts'
+    for script in [scripts/'register', scripts/'queue-helper', app/'Contents/Resources/setup.sh']:
+        text = script.read_text()
+        assert 'AirPrint Candidate' not in text and '上个打印版本' not in text
+        assert 'M1520D-AirPrint-QA.app' not in text and not re.search(r'@[A-Z_]+@', text)
+        run('/bin/sh','-n',script)
+    assert b'M1520D_TEST_' not in helper
+    simulate(root,payload,scripts)

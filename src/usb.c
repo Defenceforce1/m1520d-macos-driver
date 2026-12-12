@@ -123,6 +123,7 @@ bool m1520d_usb_wait_for_ready(pappl_job_t *job, pappl_device_t *device)
     pappl_system_t *system = papplPrinterGetSystem(printer);
     pappl_preason_t previous = papplPrinterGetReasons(printer);
     bool waiting = false;
+    unsigned offline_seconds = 0;
 
     while (!papplJobIsCanceled(job) && !papplSystemIsShutdown(system)) {
         if (usb->write_failed || usb->handle == NULL) {
@@ -145,9 +146,14 @@ bool m1520d_usb_wait_for_ready(pappl_job_t *job, pappl_device_t *device)
             papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Waiting for the USB printer to confirm it is ready.");
             waiting = true;
         }
-        if (reasons & PAPPL_PREASON_OFFLINE)
+        if (reasons & PAPPL_PREASON_OFFLINE) {
             close_connection(usb);
-        sleep(1);
+            if (offline_seconds < 30) offline_seconds++;
+        } else {
+            offline_seconds = 0;
+        }
+        // Back off only when disconnected, never during paper/cover recovery.
+        sleep(offline_seconds >= 30 ? 4 : 1);
     }
     if (waiting)
         papplJobSetReasons(job, PAPPL_JREASON_NONE, PAPPL_JREASON_PRINTER_STOPPED);

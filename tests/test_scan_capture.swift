@@ -5,6 +5,15 @@ import ImageIO
 @main
 struct TestScanCapture {
     static func main() throws {
+        for dpi in [200, 300, 600, 1200] {
+            let w = dpi == 200 ? 1653 : 501, h = dpi == 200 ? 2337 : 703
+            let offset = dpi / 600
+            let exact = ScanRegion(dpi: dpi, mode: .color, format: .png, x: offset, y: offset,
+                                   width: w, height: h, outputDPIY: dpi, outputPixels: true)!
+            precondition(exact.outputRows == h && Int(exact.imageRect.width) == w)
+            precondition(Int(exact.imageRect.height) == (dpi == 1200 ? 352 : h))
+            precondition(Int(exact.imageRect.minX) == offset)
+        }
         let files = FileManager.default
         let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try files.createDirectory(at: directory, withIntermediateDirectories: false,
@@ -96,6 +105,7 @@ struct TestScanCapture {
             preconditionFailure("An acquisition canceled from live row progress returned an image")
         } catch is CancellationError {}
         let elapsed = (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+        precondition(CaptureShutdown.draining)
         precondition(elapsed < 1000 && !files.fileExists(atPath: directory.appendingPathComponent("released").path))
         try installFixture("""
             [ -f "${0%/*}/released" ] || exit 20
@@ -110,6 +120,7 @@ struct TestScanCapture {
         let retry = try capture(region: region, binary: executable)
         let retryImage = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(retry as CFData, nil)!, 0, nil)!
         precondition(retryImage.width == 620 && retryImage.height == 876)
+        precondition(!CaptureShutdown.draining)
         print("Cancellation acknowledged after \(elapsed) ms, cancelled waiting retry and complete retry: OK")
 
         // An incomplete drain must refuse the queued retry without starting a
@@ -208,6 +219,22 @@ struct TestScanCapture {
             let full = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(preview as CFData, nil)!, 0, nil)!
             precondition(full.width == 637 && full.height == 876)
             precondition(pixel(full, x: 619, y: 120)[1] == 222 && pixel(full, x: 620, y: 120)[1] == 73)
+            // Image Capture rounds 210 mm to 1654 pixels at 200 dpi, while
+            // the app's 2480-column grid yields 1653. Preserve either request.
+            for width in [1653, 1654] {
+                try files.removeItem(at: directory.appendingPathComponent("releases"))
+                let area = ScanRegion(dpi: 200, mode: .color, format: .png,
+                                      width: width, height: 2337, outputDPIY: 200,
+                                      useFullWidth: width == 1654, outputPixels: true)!
+                let data = try capture(region: area, binary: isolated)
+                let source = CGImageSourceCreateWithData(data as CFData, nil)!
+                let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+                precondition(image.width == width && image.height == 2337)
+                // Column 1654 straddles the boundary between the paper
+                // (222) and the platen marker (73) in a 1:2 ratio.
+                precondition(pixel(image, x: width - 1, y: 120)[1] == (width == 1654 ? 123 : 222))
+            }
+            print("Mock USB: 200 dpi A4 retained both requested widths (1653 and 1654): OK")
             print("Mock USB: 600 dpi cancelled, drain, idle check and both 300 dpi A4 edge markers: OK")
         }
 

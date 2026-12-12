@@ -37,7 +37,7 @@ if [ ! -d "$DEPS/pappl" ]; then
 fi
 [ "$(git -C "$DEPS/pappl" rev-parse HEAD)" = '33e5c2fd340d4b65631e60df235ae744551df8d5' ]
 newest_first=
-for patch in pappl-listener.patch pappl-bonjour.patch pappl-raster.patch pappl-tone.patch pappl-spool-raster.patch pappl-custom-media.patch pappl-queue-recovery.patch pappl-impression-count.patch pappl-activation.patch pappl-restore-admission.patch pappl-validate-media.patch pappl-copy-limit.patch pappl-default-duplex.patch pappl-external-dnssd.patch pappl-cups-transport.patch; do
+for patch in pappl-listener.patch pappl-bonjour.patch pappl-raster.patch pappl-tone.patch pappl-spool-raster.patch pappl-custom-media.patch pappl-queue-recovery.patch pappl-impression-count.patch pappl-activation.patch pappl-restore-admission.patch pappl-validate-media.patch pappl-copy-limit.patch pappl-default-duplex.patch pappl-external-dnssd.patch pappl-cups-transport.patch pappl-print-policy.patch pappl-ipv6-uri.patch; do
     newest_first="$patch $newest_first"
 done
 # The patches are applied as an ordered series. Newer patches can change the
@@ -50,6 +50,10 @@ for patch in $newest_first; do
     pending="$patch $pending"
 done
 rebuild_marker="$DEPS/pappl/.m1520d-clean-rebuild"
+if ! cmp -s "$ROOT/src/airprint-policy.h" "$DEPS/pappl/pappl/m1520d-policy.h"; then
+    touch "$rebuild_marker"
+    cp "$ROOT/src/airprint-policy.h" "$DEPS/pappl/pappl/m1520d-policy.h"
+fi
 if [ -n "$pending" ]; then
     touch "$rebuild_marker"
 fi

@@ -77,15 +77,18 @@ def exercise(root, port, uuid, attrs):
     assert shared['ProgramArguments'][1] == 'activate-shared'
     assert 'LaunchEvents' not in local_job and list(local_job['Sockets']) == ['Listener']
     assert list(shared['Sockets']) == ['Listener']
+    ipv4, ipv6 = shared['Sockets']['Listener']
+    assert ipv4['SockFamily'] == 'IPv4' and ipv6['SockFamily'] == 'IPv6'
+    assert ipv6['SockNodeName'] == '::' and ipv6['SockServiceName'] == str(port)
     assert local_job['Sockets']['Listener']['SockNodeName'] == '127.0.0.1'
-    assert shared['Sockets']['Listener']['SockServiceName'] == str(port)
-    assert shared['Sockets']['Listener']['SockNodeName'] == '0.0.0.0'
+    assert shared['Sockets']['Listener'][0]['SockServiceName'] == str(port)
+    assert shared['Sockets']['Listener'][0]['SockNodeName'] == '0.0.0.0'
     event, = shared['LaunchEvents']['com.apple.bonjour.registration'].values()
     assert event['Name'] == 'M1520D AirPrint Candidate'
     for key in ('printer-name','printer-info','printer-dns-sd-name'):
         assert re.search(rf'(?m)^\s*{key} \([^)]+\) = {re.escape(event["Name"])}$',attrs)
     assert 'printer-make-and-model (textWithoutLanguage) = Lenovo M1520D' in attrs
-    assert str(event['Port']) == shared['Sockets']['Listener']['SockServiceName'] == str(port)
+    assert str(event['Port']) == shared['Sockets']['Listener'][0]['SockServiceName'] == str(port)
     assert '_universal' in event['RegistrationType']
     raw = event['TXTRecord']
     fields = {}
@@ -106,7 +109,7 @@ def exercise(root, port, uuid, attrs):
         data = re.sub(r'^\*AP(?:ScannerUUID|ICADriver|ScannerModulePath):.*\n','',data,flags=re.M)
         data = re.sub(r'^\*PrinterUUID: .*',f'*PrinterUUID: "{uuid}"',data,flags=re.M)
     else:
-        data = Path('src/cups/M1520D.ppd').read_text().replace('*ModelName: "M1520D"', '*ModelName: "Lenovo M1520D"')
+        data = Path('tests/legacy-m1520d.ppd').read_text().replace('*ModelName: "M1520D"', '*ModelName: "Lenovo M1520D"')
         data = re.sub(r'^\*cupsFilter2: .*\n','',data,flags=re.M)
         data += f'\n*APAirPrint: True\n*PrinterUUID: "{uuid}"\n*cupsFilter2: "image/urf image/urf 10 -"\n'
     ppd.write_text(data)
@@ -134,6 +137,12 @@ def exercise(root, port, uuid, attrs):
     for key, values in [('tone','-10 2 0 -1'),('pages','180 on'),('toner','off')]:
         call(key,*values.split())
         assert call(key) == values
+    root_helper = root/'root-test.sh'
+    root_helper.write_text(text.replace('umask 077', 'umask 077\nid() { echo 0; }'))
+    for key, args in [('tone','0 0 0 0'),('pages','0 off'),('toner','auto')]:
+        saved = call(key)
+        run('/bin/sh',root_helper,key,*args.split(),env=dict(os.environ, HOME=str(root)),ok=False)
+        assert call(key) == saved
     call('tone','101','0','0','0',ok=False)
     call('session-mode',ok=False)
     call('session-mode','serve',ok=False)
@@ -222,7 +231,7 @@ def exercise_installer(root, port, helper, local, ppd):
     (staged/'queue-helper').write_text(text)
     def phase(name,ok=True,**env):
         if name == 'preinstall':
-            shutil.rmtree(staged/'qa-state',ignore_errors=True)
+            shutil.rmtree(staged/'install-state',ignore_errors=True)
         return run('/bin/sh', register, name, 'airprint-qa','/',ok=ok,
                    env=dict(os.environ,HOME=str(root),ROUTE=local,**env))
     def unpack():
@@ -316,9 +325,9 @@ with tempfile.TemporaryDirectory() as tmp:
     payload = root/'expanded/Payload'
     identifier = 'io.github.m1520d.airprint-qa'
     info = ElementTree.parse(root/'expanded/PackageInfo').getroot()
-    assert info.get('identifier') == identifier and info.get('version') == '1.0.0.9'
+    assert info.get('identifier') == identifier and info.get('version') == '1.0.1.10'
     assert info.get('relocatable') == 'false'
-    assert info.find(f"bundle[@id='{identifier}']").get('CFBundleVersion') == '9'
+    assert info.find(f"bundle[@id='{identifier}']").get('CFBundleVersion') == '10'
     app = payload/'Applications/M1520D-AirPrint-QA.app'
     module = app/'Contents/PlugIns/M1520D-Scanner.app'
     settings = (app/'Contents/MacOS/M1520DSettings').read_bytes()

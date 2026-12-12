@@ -1,0 +1,36 @@
+--- a/pappl/client.c
++++ b/pappl/client.c
+@@ -10,6 +10,7 @@
+ 
+ #include "pappl-private.h"
+ #include "m1520d-policy.h"
++#include <arpa/inet.h>
+ 
+ 
+ //
+@@ -379,6 +380,25 @@
+     papplLogClient(client, PAPPL_LOGLEVEL_ERROR, "Bad Host: header '%s'.", client->host_field);
+     papplClientRespond(client, HTTP_STATUS_BAD_REQUEST, NULL, NULL, 0, 0);
+     return (false);
++  }
++
++  // libcups adds brackets to IPv6 literals itself. Passing the HTTP
++  // brackets through here percent-encodes them and breaks the IPP URI.
++  if (client->host_field[0] == '[' && client->host_field[hostlen - 1] == ']')
++  {
++    struct in6_addr numeric;
++    char *literal = client->host_field + 1;
++    client->host_field[hostlen - 1] = '\0';
++    // Zone identifiers belong to the requesting host, not this server.
++    if ((ptr = strchr(literal, '%')) != NULL)
++      *ptr = '\0';
++    if (inet_pton(AF_INET6, literal, &numeric) != 1 ||
++        (IN6_IS_ADDR_LOOPBACK(&numeric) && !httpAddrIsLocalhost(httpGetAddress(client->http))))
++    {
++      papplClientRespond(client, HTTP_STATUS_BAD_REQUEST, NULL, NULL, 0, 0);
++      return (false);
++    }
++    memmove(client->host_field, literal, strlen(literal) + 1);
+   }
+ 
+   // Handle HTTP Upgrade...

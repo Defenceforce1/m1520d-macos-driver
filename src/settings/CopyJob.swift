@@ -97,6 +97,12 @@ enum CopyError: LocalizedError {
 }
 
 enum CopyPDF {
+    static func fit(original: CGSize, cell: CGSize, perSheet: Int) -> (scale: CGFloat, rotate: Bool) {
+        let straight = min(cell.width / original.width, cell.height / original.height)
+        let rotated = min(cell.width / original.height, cell.height / original.width)
+        return perSheet == 2 && rotated > straight ? (rotated, true) : (straight, false)
+    }
+
     static func write(pages: [ScanPage], options: CopyOptions, to url: URL) throws {
         guard !pages.isEmpty, pages.count <= options.capacity,
               let original = options.originalMM, let dimensions = options.paper.dimensionsMM,
@@ -130,7 +136,9 @@ enum CopyPDF {
         let cellHeight = (imageableArea.height - CGFloat(grid.rows - 1) * gap) / CGFloat(grid.rows)
         let originalWidth = original.width * pointsPerMillimeter
         let originalHeight = original.height * pointsPerMillimeter
-        let factor = options.kind == .nUp ? min(cellWidth / originalWidth, cellHeight / originalHeight) :
+        let layout = fit(original: CGSize(width: originalWidth, height: originalHeight),
+                         cell: CGSize(width: cellWidth, height: cellHeight), perSheet: count)
+        let factor = options.kind == .nUp ? layout.scale :
             options.kind == .idCard ? 1 : CGFloat(options.scale) / 100
 
         for first in stride(from: 0, to: pages.count, by: count) {
@@ -150,7 +158,14 @@ enum CopyPDF {
                     context.saveGState()
                     context.clip(to: cell)
                     context.interpolationQuality = options.imageMode == .text ? .none : .high
-                    context.draw(image, in: target)
+                    if options.kind == .nUp && layout.rotate {
+                        // Turning the printed sheet counterclockwise puts page one on the left.
+                        context.translateBy(x: cell.midX, y: cell.midY)
+                        context.rotate(by: -.pi / 2)
+                        context.draw(image, in: CGRect(x: -width / 2, y: -height / 2, width: width, height: height))
+                    } else {
+                        context.draw(image, in: target)
+                    }
                     context.restoreGState()
                 }
             }

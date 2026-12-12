@@ -1,0 +1,139 @@
+--- a/pappl/client.c
++++ b/pappl/client.c
+@@ -9,6 +9,7 @@
+ //
+ 
+ #include "pappl-private.h"
++#include "m1520d-policy.h"
+ 
+ 
+ //
+@@ -74,6 +75,13 @@
+   if ((client->http = httpAcceptConnection(sock, 1)) == NULL)
+   {
+     papplLog(system, PAPPL_LOGLEVEL_ERROR, "Unable to accept client connection: %s", strerror(errno));
++    free(client);
++    return (NULL);
++  }
++
++  if (!m1520d_allow_client(httpGetFd(client->http)))
++  {
++    httpClose(client->http);
+     free(client);
+     return (NULL);
+   }
+--- a/pappl/client-ipp.c
++++ b/pappl/client-ipp.c
+@@ -9,6 +9,7 @@
+ //
+ 
+ #include "pappl-private.h"
++#include "m1520d-policy.h"
+ 
+ 
+ //
+@@ -225,7 +226,10 @@
+ 	{
+ 	  papplLogClient(client, PAPPL_LOGLEVEL_DEBUG, "IPP/%d.%d %s (%s)", major, minor, ippOpString(op), httpGetField(client->http, HTTP_FIELD_USER_AGENT));
+ 
+-	  if (printer_op)
++          if (printer_op && (op == IPP_OP_PRINT_JOB || op == IPP_OP_CREATE_JOB) &&
++              m1520d_remote_client(httpGetFd(client->http)) && !m1520d_usb_present())
++            papplClientRespondIPP(client, IPP_STATUS_ERROR_NOT_ACCEPTING_JOBS, "USB printer is offline.");
++          else if (printer_op)
+ 	  {
+ 	    // Process job or printer operation...
+ 	    if (client->job)
+--- a/pappl/job-ipp.c
++++ b/pappl/job-ipp.c
+@@ -9,6 +9,7 @@
+ //
+ 
+ #include "pappl-private.h"
++#include "m1520d-policy.h"
+ 
+ 
+ //
+@@ -45,7 +46,20 @@
+     pappl_client_t *client,		// I - Client
+     cups_array_t   *ra)			// I - requested-attributes
+ {
+-  _papplCopyAttributes(client->response, job->attrs, ra, IPP_TAG_JOB, false);
++  // LAN requests are unauthenticated. A supplied username is not proof
++  // of ownership. Return only identification needed for job tracking.
++  if (m1520d_remote_client(httpGetFd(client->http)))
++  {
++    const char *safe[] = { "job-id", "job-uri", "job-printer-uri", "job-uuid" };
++    for (size_t i = 0; i < sizeof(safe) / sizeof(safe[0]); i ++)
++    {
++      ipp_attribute_t *a = ippFindAttribute(job->attrs, safe[i], IPP_TAG_ZERO);
++      if (a && (!ra || cupsArrayFind(ra, safe[i])))
++        ippCopyAttribute(client->response, a, false);
++    }
++  }
++  else
++    _papplCopyAttributes(client->response, job->attrs, ra, IPP_TAG_JOB, false);
+ 
+   if (!ra || cupsArrayFind(ra, "date-time-at-creation"))
+     ippAddDate(client->response, IPP_TAG_JOB, "date-time-at-creation", ippTimeToDate(job->created));
+@@ -105,6 +119,7 @@
+   cups_array_t		*ra;		// Attributes to send in response
+ 
+ 
++  size_t reservation = 0;
+   const char *spool = job->printer->recovery_dir ? job->printer->recovery_dir : client->system->directory;
+ 
+   // Create a file for the request data...
+@@ -119,14 +134,22 @@
+ 
+   while ((bytes = httpRead(client->http, buffer, sizeof(buffer))) > 0)
+   {
+-    if (write(job->fd, buffer, (size_t)bytes) < bytes)
+-    {
+-      int error = errno;		// Write error
+-
++    if (!m1520d_spool_allow(spool, (size_t)total, (size_t)bytes, &reservation))
++    {
+       close(job->fd);
+       job->fd = -1;
+-
+       unlink(filename);
++      papplClientRespondIPP(client, IPP_STATUS_ERROR_REQUEST_ENTITY, "Print storage limit exceeded.");
++      goto abort_job;
++    }
++    if (write(job->fd, buffer, (size_t)bytes) < bytes)
++    {
++      int error = errno;		// Write error
++
++      close(job->fd);
++      job->fd = -1;
++
++      unlink(filename);
+ 
+       papplClientRespondIPP(client, IPP_STATUS_ERROR_INTERNAL, "Unable to write print file: %s", strerror(error));
+ 
+@@ -134,6 +157,16 @@
+     }
+ 
+     total += (size_t)bytes;
++  }
++
++  m1520d_spool_release(&reservation);
++  if (m1520d_remote_client(httpGetFd(client->http)) && !m1520d_usb_present())
++  {
++    close(job->fd);
++    job->fd = -1;
++    unlink(filename);
++    papplClientRespondIPP(client, IPP_STATUS_ERROR_NOT_ACCEPTING_JOBS, "USB printer is offline.");
++    goto abort_job;
+   }
+ 
+   if (bytes < 0)
+@@ -192,6 +225,7 @@
+ 
+   // If we get here we had to abort the job...
+   abort_job:
++  m1520d_spool_release(&reservation);
+ 
+   papplLogJob(job, PAPPL_LOGLEVEL_INFO, "Aborting job.");
+ 

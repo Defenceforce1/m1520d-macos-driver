@@ -427,18 +427,36 @@ static bool activate_print_listener(pappl_system_t *system, const char *name,
         return false;
     }
 
-    struct sockaddr_in address = {0};
-    socklen_t address_size = sizeof(address);
-    bool adopted = count == 1 &&
-        getsockname(fds[0], (struct sockaddr *)&address, &address_size) == 0 &&
-        address.sin_family == AF_INET && address.sin_addr.s_addr == htonl(bind_address) &&
-        address.sin_port == htons(port) &&
-        papplSystemAdoptListener(system, fds[0], IDLE_SECONDS);
-    if (!adopted) {
-        fprintf(stderr, "Unexpected address for the %s activation socket.\n", name);
-        for (size_t i = 0; i < count; ++i)
-            close(fds[i]);
+    bool shared = bind_address == INADDR_ANY;
+    bool adopted = count == 1 || (shared && count == 2);
+    bool v4 = false, v6 = false;
+    for (size_t i = 0; adopted && i < count; ++i) {
+        struct sockaddr_storage address = {0};
+        socklen_t len = sizeof(address);
+        if (getsockname(fds[i], (struct sockaddr *)&address, &len) != 0) {
+            adopted = false;
+        } else if (address.ss_family == AF_INET && !v4) {
+            struct sockaddr_in *a = (struct sockaddr_in *)&address;
+            v4 = a->sin_addr.s_addr == htonl(bind_address) && a->sin_port == htons(port);
+            adopted = v4;
+        } else if (shared && address.ss_family == AF_INET6 && !v6) {
+            struct sockaddr_in6 *a = (struct sockaddr_in6 *)&address;
+            v6 = IN6_IS_ADDR_UNSPECIFIED(&a->sin6_addr) && a->sin6_port == htons(port);
+            adopted = v6;
+        } else {
+            adopted = false;
+        }
     }
+    // A previous 1.0.0 plist may wake the new binary during migration.
+    adopted = adopted && v4;
+    for (size_t i = 0; i < count; ++i) {
+        if (!adopted || !papplSystemAdoptListener(system, fds[i], IDLE_SECONDS)) {
+            close(fds[i]);
+            adopted = false;
+        }
+    }
+    if (!adopted)
+        fprintf(stderr, "Unexpected activation socket for %s.\n", name);
     free(fds);
     return adopted;
 }

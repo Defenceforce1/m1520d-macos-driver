@@ -131,10 +131,12 @@ CGImageRef M1520DICACopyImage(int32_t dpi, int32_t pixelType, int32_t threshold,
     int32_t (*reportRows)(void *, int32_t), void *context, int32_t *failureCode)
 {
     (void)threshold;
+    if (dpi == 600 || dpi == 1200)
+        assert(x == dpi / 600 && y == dpi / 600 && width == 501 && height == 703);
     if (overviewExpected)
-        assert(dpi == 75 && pixelType == 2 && x == 0 && y == 0 && width == 2550 && height == 3506 && !reportRows);
+        assert(dpi == 75 && pixelType == 2 && x == 0 && y == 0 && width == 637 && height == 876 && !reportRows);
     if (edgeCropExpected)
-        assert(dpi == 75 && x == 2547 && y == 3499 && width == 3 && height == 7);
+        assert(dpi == 75 && x == 636 && y == 874 && width == 1 && height == 2);
     ICAError initialStatus = check(context);
     if (notificationFailure != noErr) {
         assert(initialStatus == userCanceledErr);
@@ -217,6 +219,17 @@ int main(void)
         CGImageRef mockPage = captureImage(fullPage, NO, &page, &pageDPI);
         assert(mockPage && pageDPI == 300 && page.width == 2480 && page.height == 3506);
         CGImageRelease(mockPage);
+        for (NSNumber *resolution in @[@200, @300, @600, @1200]) {
+            int d = resolution.intValue;
+            unsigned w = d <= 300 ? 2480 * d / 300 : 501;
+            unsigned h = d <= 300 ? 3506 * d / 300 : 703;
+            struct CaptureProgress temp = {.scanner = scanner, .device = info.icaObject};
+            int out = 0;
+            CGImageRef m = captureImage(@{@"ICAP_XRESOLUTION":resolution, @"width":@(w), @"height":@(h),
+                @"offsetX":@(d > 300), @"offsetY":@(d > 300)}, NO, &temp, &out);
+            assert(m && out == d && temp.width == w && temp.height == h);
+            CGImageRelease(m);
+        }
         edgeCropExpected = YES;
         NSDictionary *edgeCrop = @{@"ICAP_XRESOLUTION": @75, @"offsetX": @5094,
                                    @"offsetY": @6998, @"width": @8, @"height": @8};

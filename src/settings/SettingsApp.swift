@@ -6,21 +6,11 @@ import SwiftUI
 #endif
 struct SettingsApp: App {
     @NSApplicationDelegateAdaptor(PrintWorkflowDelegate.self) private var workflow
-    #if AIRPRINT
-    private static let capture = Bundle.main.bundleURL.appendingPathComponent(
-        "Contents/PlugIns/M1520D-Scanner.app/Contents/MacOS/m1520d-capture")
-    #else
-    private static let capture = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/m1520d-capture")
-    #endif
-    @StateObject private var scanModel = MultiPageScanModel(binary: SettingsApp.capture)
-    @StateObject private var copyModel = CopyJobModel(binary: SettingsApp.capture)
-
     var body: some Scene {
         Window("M1520D 设置", id: "print-settings") {
             Group {
                 if let script = Bundle.main.url(forResource: "setup", withExtension: "sh") {
-                    PrintSettingsView(store: SettingsStore(script: script), driverSession: workflow.driverSession)
-                        .onAppear { Task { await workflow.driverSession.start(using: script) } }
+                    PrintSettingsView(store: SettingsStore(script: script))
                 } else {
                     ContentUnavailableView("无法打开打印设置", systemImage: "exclamationmark.triangle",
                                            description: Text("请从驱动安装包重新解压此应用。"))
@@ -38,14 +28,14 @@ struct SettingsApp: App {
         .defaultLaunchBehavior(.suppressed)
 
         Window("M1520D 复印", id: "copy-job") {
-            CopyView(model: copyModel)
+            CopyView(model: workflow.copyModel)
                 .modifier(OpenPrintWorkflow(workflow: workflow))
         }
         .defaultSize(width: 535, height: 455)
         .defaultLaunchBehavior(.suppressed)
 
         Window("M1520D 扫描", id: "multipage-scan") {
-            MultiPageScanView(model: scanModel)
+            MultiPageScanView(model: workflow.scanModel)
                 .modifier(OpenPrintWorkflow(workflow: workflow))
         }
         .defaultSize(width: 850, height: 655)
@@ -150,13 +140,11 @@ struct PrintSettingsView: View {
     @Environment(\.openWindow) private var openWindow
     @AppStorage(ScanPreferences.whitePaperKey) private var whitePaperCorrection = ScanPreferences.defaultWhitePaperCorrection
     let deviceInfoBinary: URL
-    let driverSession: DriverSession?
 
     init(store: SettingsStore, deviceInfoBinary: URL = Bundle.main.bundleURL
-        .appendingPathComponent("Contents/Helpers/m1520d-device-info"), driverSession: DriverSession? = nil) {
+        .appendingPathComponent("Contents/Helpers/m1520d-device-info")) {
         _model = StateObject(wrappedValue: PrintSettingsModel(store: store))
         self.deviceInfoBinary = deviceInfoBinary
-        self.driverSession = driverSession
     }
 
     var body: some View {
@@ -177,7 +165,7 @@ struct PrintSettingsView: View {
                     Toggle("白底校色", isOn: $whitePaperCorrection)
                         .help("适合白纸文稿。对图像捕捉和设置 App 的下一次彩色扫描生效。")
                 }
-                if let driverSession { DriverSessionSection(session: driverSession) }
+                DriverSessionSection()
             }
             .formStyle(.grouped)
             .disclosureGroupStyle(SettingsDisclosureStyle())

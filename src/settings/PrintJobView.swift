@@ -9,8 +9,47 @@ final class PrintWorkflowDelegate: NSObject, NSApplicationDelegate, ObservableOb
     private var presented = 0
     private var finishedLaunching = false
     private var closeInitialSettings = false
-    let driverSession = DriverSession()
     let jobModel = PrintJobModel()
+    private static let capture = Bundle.main.bundleURL.appendingPathComponent(
+        "Contents/PlugIns/M1520D-Scanner.app/Contents/MacOS/m1520d-capture")
+    let scanModel = MultiPageScanModel(binary: PrintWorkflowDelegate.capture)
+    let copyModel = CopyJobModel(binary: PrintWorkflowDelegate.capture)
+    var reopenScan: (() -> Void)?
+    private var quitting = false
+
+    private var awaitingCapture: Bool {
+        scanModel.busy || copyModel.busy || CaptureShutdown.draining
+    }
+
+    private func confirmDiscard() -> Bool {
+        guard scanModel.hasUnexportedPages else { return true }
+        let alert = NSAlert()
+        alert.messageText = "扫描文稿尚未导出"
+        alert.informativeText = "退出将丢弃当前文稿的未保存更改，共 \(scanModel.pages.count) 页。"
+        alert.addButton(withTitle: "返回扫描")
+        alert.addButton(withTitle: "丢弃并退出")
+        alert.buttons.last?.hasDestructiveAction = true
+        if alert.runModal() == .alertSecondButtonReturn { return true }
+        reopenScan?()
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if quitting { return .terminateLater }
+        guard awaitingCapture else { return confirmDiscard() ? .terminateNow : .terminateCancel }
+        quitting = true
+        scanModel.cancelScan()
+        if copyModel.busy { copyModel.windowClosed() }
+        // Keep the parent and its USB drain lock alive without blocking AppKit.
+        // An export already in progress may still succeed or fail.
+        Task { @MainActor in
+            while self.awaitingCapture { try? await Task.sleep(nanoseconds: 100_000_000) }
+            let allow = self.confirmDiscard()
+            self.quitting = false
+            sender.reply(toApplicationShouldTerminate: allow)
+        }
+        return .terminateLater
+    }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         guard !urls.isEmpty else { return }
@@ -50,6 +89,8 @@ struct OpenPrintWorkflow: ViewModifier {
                 if workflow.takePresentation(request) { openWindow(id: "print-job") }
             }
             .onAppear {
+                let open = openWindow
+                workflow.reopenScan = { open(id: "multipage-scan") }
                 if closesInitialSettings && workflow.takeInitialSettingsDismissal() {
                     dismissWindow(id: "print-settings")
                 }
@@ -141,40 +182,22 @@ enum NativePrintQueue {
     #if AIRPRINT_QA
     static let name = "M1520D_AirPrint_Candidate"
     static let title = "M1520D AirPrint Candidate"
-    #elseif AIRPRINT
+    #else
     static let name = "Lenovo_M1520D_Native"
     static let title = "Lenovo M1520D"
-    #else
-    private static let test = Bundle.main.bundleIdentifier == "io.github.m1520d.settings.install-test"
-    static let name = test ? "Lenovo_M1520D_Install_Test" : "Lenovo_M1520D_Native"
-    static let title = test ? "Lenovo M1520D Install Test" : "Lenovo M1520D"
     #endif
 
-    enum Connection {
-        case usb, ipp
-    }
-
     static func isConfigured() async throws -> Bool {
-        try await connection() != nil
-    }
-
-    static func connection() async throws -> Connection? {
         let route = try await runSettingsCommand(URL(fileURLWithPath: "/usr/bin/lpstat"), arguments: ["-v", name])
         // lpstat may localize the prefix even when invoked from a system app.
-        guard let scheme = route.range(of: "://") else { return nil }
+        guard let scheme = route.range(of: "://") else { return false }
         let prefix = route[..<scheme.lowerBound].split { $0.isWhitespace || $0 == ":" || $0 == "：" }.last
         let address = route[scheme.upperBound...]
-        #if AIRPRINT
         guard let prefix, prefix == "dnssd" || prefix == "ipp",
               let helper = Bundle.main.url(forResource: "setup", withExtension: "sh"),
               try await runSettingsCommand(URL(fileURLWithPath: "/bin/sh"),
-                  arguments: [helper.path, "bound-uri"]) == String(prefix) + "://" + address else { return nil }
-        return .ipp
-        #else
-        if prefix == "ipp", address == "127.0.0.1:18631/ipp/print" { return .ipp }
-        if prefix == "usb", address.hasPrefix("Lenovo/M1520D?") { return .usb }
-        return nil
-        #endif
+                  arguments: [helper.path, "bound-uri"]) == String(prefix) + "://" + address else { return false }
+        return true
     }
 }
 
@@ -187,15 +210,11 @@ final class PrintJobModel: ObservableObject {
     @Published var stock = "Stationery"
     @Published var quality = 4
     @Published var copies = 1
-    #if AIRPRINT
     @Published private var selectedSides = "two-sided-long-edge"
     var sides: String {
         get { canDuplex ? selectedSides : "one-sided" }
         set { selectedSides = newValue }
     }
-    #else
-    @Published var sides = "one-sided"
-    #endif
     @Published var toner = JobOverride.useSaved
     @Published var rotate = JobOverride.useSaved
     @Published var skipBlank = JobOverride.useSaved
@@ -267,11 +286,7 @@ final class PrintJobModel: ObservableObject {
         stock = "Stationery"
         quality = 4
         copies = 1
-        #if AIRPRINT
         selectedSides = "two-sided-long-edge"
-        #else
-        sides = "one-sided"
-        #endif
         toner = .useSaved
         rotate = .useSaved
         skipBlank = .useSaved
@@ -320,21 +335,15 @@ final class PrintJobModel: ObservableObject {
             title.append(character)
         }
         do {
-            guard let connection = try await NativePrintQueue.connection() else {
+            guard try await NativePrintQueue.isConfigured() else {
                 message = "找不到本机 M1520D 打印队列。请检查驱动安装。"
                 return
             }
-            let paperArguments: [String]
-            switch connection {
-            case .usb:
-                paperArguments = ["-o", "media=\(paper.size)", "-o", "MediaType=\(stock)"]
-            case .ipp:
-                guard let media = paper.ippMediaOption(stock: stock) else {
-                    message = "当前纸张设置无法通过隔空打印提交。"
-                    return
-                }
-                paperArguments = ["-o", media]
+            guard let media = paper.ippMediaOption(stock: stock) else {
+                message = "当前纸张设置无法通过隔空打印提交。"
+                return
             }
+            let paperArguments = ["-o", media]
             let effectiveSides = sides
             var submittedFile = file
             var removed = 0
@@ -426,9 +435,6 @@ struct PrintJobView: View {
             .background(.bar)
         }
         .frame(minWidth: 710, minHeight: 490)
-        #if !AIRPRINT
-        .onChange(of: model.canDuplex) { if !model.canDuplex { model.sides = "one-sided" } }
-        #endif
     }
 
     @ViewBuilder private var documentPreview: some View {

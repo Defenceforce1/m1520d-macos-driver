@@ -1,43 +1,12 @@
 # M1520D 扫描开发记录
 
-当前安装包通过 ICA 提供系统扫描入口。以下 eSCL 服务供旧版使用；日常操作见[使用指南](usage.md)。
+系统「图像捕捉」经 ICA 模块调用 USB 采集程序。设置 App 的多页扫描和复印共用该程序。1.0 系列不需要单独安装扫描服务。旧版 eSCL 说明见[历史文档](https://github.com/Defenceforce1/m1520d-macos-driver/blob/v1.0.0/docs/scanning.md)。
 
-扫描服务和 USB 采集工具以 ARM64 运行。扫描服务通过本机 Bonjour 注册
-`Lenovo M1520D Native Scanner`，并仅在 `127.0.0.1:18632` 提供 eSCL 接口。
-扫描服务把图像交给发起任务的 macOS 客户端，扫描期间在内存中保存图像。
+## 选区和取消
 
-## 构建
+1.0.1 按 600 dpi 原生坐标换算起点，直接使用 ICA 请求的输出像素宽高。1200 dpi 的纵向采集仍是 600 dpi。系统要求方形像素时重复源行，奇数高度只输出末行一次。进度通知与结果使用相同的像素边界。
 
-```sh
-make deps
-make scan
-./Scan.command
-```
-
-打开「图像捕捉」，选择 `Lenovo M1520D Native Scanner`。可在详细选项中设定灰度或
-彩色，以及 75、100、150、200、300、600 或 1200 dpi。临时运行时按 `Control-C` 停止。
-可用 `./scripts/setup.sh scan-install` 安装当前用户的登录服务，
-使用 `scan-status` 查询或 `scan-uninstall` 移除。
-
-在 M4 Mac、macOS 27.3 上，ImageCaptureCore 已通过真实 USB 保存 A4 的 150 dpi 灰度、
-300 dpi 灰度和 600 dpi 彩色 JPEG。另用同一台设备以 1200 × 600 dpi 采集了灰度测试页，
-验证了 9920 × 7012 的原始像素与正常的灰阶数据。1200 档的彩色和黑白输出用模拟 USB 验证。
-
-黑白文稿沿用灰度 USB 采集。直接请求 `BlackAndWhite1` 和 `image/png` 的 eSCL 客户端会收到 1 位 PNG，默认阈值为 128。多页扫描窗口可在 0–255 范围内选择黑白阈值，eSCL 客户端也可随任务提交阈值。模拟采集已经通过 ImageCaptureCore 验证黑白 PNG、彩色 JPEG 和单页 PDF 的保存。测试中 macOS 为黑白文稿请求灰度 JPEG，并将文件输出为只有黑白像素的 PNG。
-
-## 多页扫描
-
-`make deps` 和 `make settings` 会把 ARM64 采集程序装入 `build/M1520D-Settings.app`。打开工具栏中的「扫描」即可通过 USB 逐页采集。扫描图像放在当前会话的私有临时目录。应用根据左侧列表顺序按采集像素导出 PDF。逐页裁剪保存的是保留区域的实际纸面比例。退出时清理临时图像。
-
-模拟 USB 验证了 150 dpi 黑白文稿、300 dpi 灰度、600 dpi 彩色、页序调整、删除和混合分辨率导出。实机逐页采集了 150 和 300 dpi 灰度文稿，调换页序后导出为两页 PDF，并核对了每页保留的采集像素尺寸。
-
-## 按需驱动安装包
-
-`make settings-native` 在 `build/native/M1520D.app` 中封装 CUPS 打印滤镜和 ARM64 ICA 扫描模块。用 `./scripts/build-native-installer.sh M1520D.pkg` 构建安装包。包通过同一份收据登记 App 和指向其内部模块的系统扫描链接。滤镜、扫描模块及它使用的 USB 采集程序都随 App 移除。
-
-CUPS 滤镜已用系统栅格渲染、双面及两份打印数据验证。iPhone 通过系统的 Bonjour 注册发现了测试队列，并向 CUPS 提交作业正常出纸。发布期间打印代理处于退出状态。
-
-测试包以 USB 序列号关联打印队列和扫描入口。原厂扫描模块还在时，macOS 已通过新模块打开和关闭扫描会话，读到 75 至 1200 dpi。用不访问 USB 的模拟采集程序替换采集端后，macOS 的 ImageCaptureCore 已收到并保存 300 dpi 灰度和 600 dpi 彩色 PNG。实际 USB 采集通过原有路径验证。
+设置 App 会记录最近一次成功导出时的页序和裁剪。关闭扫描窗口后，同一会话可以重新打开继续编辑。退出整个 App 时，未导出的文稿需要确认，正在取消的扫描要等采集程序释放设备。强制退出和意外断电不保证保留文稿。
 
 ## USB 协议
 
@@ -74,9 +43,6 @@ M1520D（USB ID `17ef:56d0`）的扫描数据通过接口 0 的批量传输端�
 原厂 Linux 包可从
 [联想领像驱动下载页](https://www.lenovoimage.com/index.php/services/servers_drivers?OS=Lin&ProCode=48002066&baseclass=0&cat_id=2&key_words=) 获取。
 
-HTTP 监听器借鉴了 [brother-escl](https://github.com/grk/brother-escl)。许可证保存在
-[`licenses/brother-escl-MIT.txt`](../licenses/brother-escl-MIT.txt)。
-
 ## 离线诊断
 
-运行 `make deps` 后，`make test-scan-native` 可以验证 ICA 文件交付、取消和模拟 USB 重连，无需连接打印机。实际 USB 行为及已知限制见[验收记录](0.19.6-review.md)。
+运行 `make deps` 后，`make test-scan-native` 可以验证 ICA 文件交付、取消和模拟 USB 重连，无需连接打印机。实际 USB 行为及已知限制见[验收记录](1.0.1-checks.md)。

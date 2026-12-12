@@ -1,4 +1,5 @@
 #include "usb.h"
+#include "airprint-policy.h"
 
 #define USB_PORT_NO_ERROR 0x08
 #define USB_PORT_PAPER_EMPTY 0x20
@@ -15,6 +16,15 @@ static bool usb_present(libusb_context *context)
     }
     if (devices != NULL)
         libusb_free_device_list(devices, 1);
+    return present;
+}
+
+bool m1520d_usb_present(void)
+{
+    libusb_context *context = NULL;
+    if (libusb_init_context(&context, NULL, 0) != LIBUSB_SUCCESS) return false;
+    bool present = usb_present(context);
+    libusb_exit(context);
     return present;
 }
 

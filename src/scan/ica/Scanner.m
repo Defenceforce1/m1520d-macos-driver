@@ -227,23 +227,22 @@ static CGImageRef captureImage(NSDictionary *settings, BOOL overview, struct Cap
     int threshold = parameter(values, @"ICAP_THRESHOLD", 128);
     if (dpi <= 0 || pixelType > 2 || threshold > 255)
         return NULL;
-    int x = overview ? 0 : parameter(values, @"offsetX", 0) * 300 / nativeDPI;
-    int y = overview ? 0 : parameter(values, @"offsetY", 0) * 300 / nativeDPI;
-    int width = overview ? platenWidth : parameter(values, @"width", a4Width * dpi / 300) * 300 / dpi;
-    int height = overview ? platenHeight : parameter(values, @"height", platenHeight * dpi / 300) * 300 / dpi;
-    if (x >= platenWidth || y >= platenHeight || width < 1 || height < 1 ||
-        width > platenWidth + 4 || height > platenHeight + 4)
+    // ICA offsets are in native units, extents are already output pixels.
+    // Avoid a second rounding through the legacy 300 dpi coordinate space.
+    if (dpi > 1200) return NULL;
+    int x = overview ? 0 : parameter(values, @"offsetX", 0) * dpi / nativeDPI;
+    int y = overview ? 0 : parameter(values, @"offsetY", 0) * dpi / nativeDPI;
+    int columns = platenWidth * dpi / 300, rows = platenHeight * dpi / 300;
+    int width = overview ? columns : parameter(values, @"width", a4Width * dpi / 300);
+    int height = overview ? rows : parameter(values, @"height", rows);
+    int tolerance = (4 * dpi + 299) / 300;
+    if (x >= columns || y >= rows || width < 1 || height < 1 ||
+        width > columns + tolerance || height > rows + tolerance)
         return NULL;
-    // Clip the region before reporting progress. Use the same pixel edges as
-    // ScanRegion, including the square-pixel rows produced at 1200 dpi.
-    width = MIN(width, platenWidth - x);
-    height = MIN(height, platenHeight - y);
-    int verticalDPI = MIN(dpi, nativeDPI);
-    progress->width = (UInt32)((x + width) * dpi / 300 - x * dpi / 300);
-    progress->height = (UInt32)(((y + height) * verticalDPI / 300 - y * verticalDPI / 300) *
-        (dpi / verticalDPI));
-    if (!progress->width || !progress->height)
-        return NULL;
+    width = MIN(width, columns - x);
+    height = MIN(height, rows - y);
+    progress->width = (UInt32)width;
+    progress->height = (UInt32)height;
     if (progress->reportsFileRows) {
         UInt32 bitsPerPixel = pixelType == 2 ? 24u : (pixelType == 0 ? 1u : 8u);
         progress->stride = (progress->width * bitsPerPixel + 7) / 8;

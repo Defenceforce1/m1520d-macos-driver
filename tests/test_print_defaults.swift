@@ -4,9 +4,47 @@ import PDFKit
 // Select synthetic documents only. Never submit to CUPS.
 @main
 struct PrintDefaultsTest {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         let temp = try TemporaryWorkspace(prefix: "M1520D-print-defaults")
         defer { withExtendedLifetime(temp) {} }
+        let helper = temp.directory.appendingPathComponent("qa-\(UUID().uuidString)")
+        try "#!/bin/sh\nprintf 'P5\\n620 876\\n255\\n'; /bin/dd if=/dev/zero bs=620 count=876 2>/dev/null\n"
+            .write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let model = MultiPageScanModel(binary: helper)
+        model.dpi = 75
+        precondition(!model.hasUnexportedPages)
+        await model.scan()
+        await model.scan()
+        precondition(model.pages.count == 2 && model.hasUnexportedPages)
+        await model.export(to: temp.directory.appendingPathComponent("missing/result.pdf"))
+        precondition(model.hasError && model.hasUnexportedPages)
+        await model.export(to: temp.directory.appendingPathComponent("result.pdf"))
+        precondition(!model.hasUnexportedPages)
+        model.moveSelection(by: -1)
+        precondition(model.hasUnexportedPages)
+        model.moveSelection(by: 1)
+        precondition(!model.hasUnexportedPages)
+        model.cropDraft = CGRect(x: 0, y: 0, width: 0.5, height: 0.5)
+        model.finishCrop()
+        precondition(model.hasUnexportedPages)
+        model.clearCrop()
+        precondition(!model.hasUnexportedPages)
+        var options = CopyOptions()
+        options.kind = .nUp
+        let sheet = temp.directory.appendingPathComponent("two-up.pdf")
+        try CopyPDF.write(pages: model.pages, options: options, to: sheet)
+        precondition(CGPDFDocument(sheet as CFURL)?.numberOfPages == 1)
+        model.deleteSelection()
+        precondition(model.hasUnexportedPages)
+        model.deleteSelection()
+        precondition(!model.hasUnexportedPages)
+        print("Scan changes, failed/successful export, reordering, cropping, removal and 2-up PDF OK")
+        let a4 = CGSize(width: 210, height: 297)
+        let two = CopyPDF.fit(original: a4, cell: CGSize(width: 198, height: 141), perSheet: 2)
+        precondition(two.rotate && abs(two.scale - 2.0 / 3) < 0.00001)
+        precondition(!CopyPDF.fit(original: a4, cell: a4, perSheet: 2).rotate)
+        precondition(!CopyPDF.fit(original: a4, cell: CGSize(width: 198, height: 141), perSheet: 4).rotate)
         let job = PrintJobModel()
         for paper in JobPaper.sizes {
             let size = paper.dimensionsMM!

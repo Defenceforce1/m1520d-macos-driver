@@ -79,6 +79,19 @@ with tempfile.TemporaryDirectory() as tmp:
             assert before==snapshot()
     original=snapshot()
     fixture()
+    marker = queue/"000000001.out"
+    marker.write_bytes(b"interrupted")
+    run("--check")
+    for name in ("000000001.ipp", "p1j1-001", ".partial", "000000000.out", "1.out", "000000001.out.bak"):
+        f = queue/name
+        f.touch()
+        run("--remove",ok=False)
+        f.unlink()
+    link = queue/"000000002.out"
+    link.symlink_to(home/"Other")
+    run("--remove",ok=False)
+    link.unlink()
+    (home/"receipt").write_text("version: 1.0.1.44\n")
     run()
     app.mkdir()
     run("--remove",ok=False)

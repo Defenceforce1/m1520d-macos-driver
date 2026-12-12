@@ -62,7 +62,7 @@ check_state() {
     if $remove && present "$app"; then stop 'App 仍在应用程序目录。请先完成作业、退出并移除 App。'; fi
     has_receipt=false
     if receipt=$(pkgutil --pkg-info "$id" 2>/dev/null); then
-        printf '%s\n' "$receipt" | grep -Eq '^version: 1\.0\.0\.[0-9]+$' ||
+        printf '%s\n' "$receipt" | grep -Eq '^version: 1\.0\.[01]\.[0-9]+$' ||
             stop '安装收据属于其他版本。'
         has_receipt=true
     fi
@@ -81,8 +81,22 @@ check_state() {
         [ -d "$spool" ] && [ -r "$spool" ] && [ -x "$spool" ] || stop '无法读取打印缓存。'
         for dir in "$spool"/queue-*; do
             if ! present "$dir"; then continue; fi
-            [ -d "$dir" ] && [ ! -L "$dir" ] && pending=$(find "$dir" -mindepth 1 ! -name sequence -print) &&
-                [ -z "$pending" ] || stop '隔空打印缓存里还有文档或未完成的作业。'
+            [ "$dir" = "$spool/queue-1" ] && [ -d "$dir" ] && [ ! -L "$dir" ] &&
+                [ -r "$dir" ] && [ -x "$dir" ] && [ "$(stat -f %u "$dir")" = "$uid" ] ||
+                stop '无法确认打印缓存归属。'
+            # Never mistake a document, symlink, nested item or malformed
+            # name for the terminal output marker. Check hidden files too.
+            for item in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+                if ! present "$item"; then continue; fi
+                [ -f "$item" ] && [ ! -L "$item" ] && [ "$(stat -f %u "$item")" = "$uid" ] ||
+                    stop '缓存中存在未知文件或链接。'
+                case "${item##*/}" in
+                    sequence) ;;
+                    000000000.out) stop '无效的作业编号。' ;;
+                    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].out) ;;
+                    *) stop '隔空打印缓存里还有文档或未完成的作业。' ;;
+                esac
+            done
         done
     fi
     check_queue
@@ -128,6 +142,10 @@ fi
 if $loaded; then launchctl bootout "$service"; fi
 check_state
 if $loaded; then stop '服务尚未停止。'; fi
+# Only after bootout and final idle check. Keep preferences and sequence.
+for item in "$spool"/queue-1/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].out; do
+    if present "$item"; then unlink "$item"; fi
+done
 if $has_queue; then sudo /usr/sbin/lpadmin -x "$queue"; fi
 if present "$scanner"; then sudo /bin/unlink "$scanner"; fi
 if present "$icon"; then sudo /bin/unlink "$icon"; fi

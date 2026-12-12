@@ -87,21 +87,39 @@ struct ScanRegion {
     var imageWidth: Int { (useFullWidth ? fullPlatenWidth : platenWidth) * dpi / 300 }
     var verticalDPI: Int { verticalScanDPI(dpi) }
     var imageHeight: Int { platenHeight * verticalDPI / 300 }
+    let outputRows: Int
     var rowRepeat: Int { outputDPIY / verticalDPI }
 
     init?(dpi: Int, mode: ScanMode, format: ScanImageFormat,
           x: Int = 0, y: Int = 0, width: Int = platenWidth, height: Int = platenHeight,
-          outputDPIY: Int? = nil, threshold: UInt8 = 128, whitePaperCorrection: Bool = false, useFullWidth: Bool = false) {
+          outputDPIY: Int? = nil, threshold: UInt8 = 128, whitePaperCorrection: Bool = false, useFullWidth: Bool = false,
+          outputPixels: Bool = false) {
         self.useFullWidth = useFullWidth
         let maxWidth = useFullWidth ? fullPlatenWidth : platenWidth
         let outputDPIY = outputDPIY ?? verticalScanDPI(dpi)
-        guard resolutions.contains(dpi), x >= 0, x < maxWidth, y >= 0, y < platenHeight,
-              outputDPIY == verticalScanDPI(dpi) || outputDPIY == dpi,
-              width > 0, width <= maxWidth + 4, height > 0, height <= platenHeight + 4 else { return nil }
-        let left = x * dpi / 300
-        let top = y * verticalScanDPI(dpi) / 300
-        let right = min(x + width, maxWidth) * dpi / 300
-        let bottom = min(y + height, platenHeight) * verticalScanDPI(dpi) / 300
+        guard resolutions.contains(dpi), x >= 0, y >= 0, width > 0, height > 0,
+              outputDPIY == verticalScanDPI(dpi) || outputDPIY == dpi else { return nil }
+        let left, top, right, bottom: Int
+        let repeatCount = outputDPIY / verticalScanDPI(dpi)
+        if outputPixels {
+            // At 1200 dpi ICA offsets lie on native 600 dpi row boundaries.
+            // Read the final native row once even when only half is requested.
+            let columns = maxWidth * dpi / 300, rows = platenHeight * outputDPIY / 300
+            guard x < columns, y < rows, width <= columns - x, height <= rows - y,
+                  y % repeatCount == 0 else { return nil }
+            left = x
+            top = y / repeatCount
+            right = x + width
+            bottom = top + (height + repeatCount - 1) / repeatCount
+            outputRows = height
+        } else {
+            guard x < maxWidth, y < platenHeight, width <= maxWidth + 4, height <= platenHeight + 4 else { return nil }
+            left = x * dpi / 300
+            top = y * verticalScanDPI(dpi) / 300
+            right = min(x + width, maxWidth) * dpi / 300
+            bottom = min(y + height, platenHeight) * verticalScanDPI(dpi) / 300
+            outputRows = (bottom - top) * repeatCount
+        }
         guard right > left, bottom > top else { return nil }
         self.dpi = dpi
         self.mode = mode
@@ -193,7 +211,7 @@ private func correctWhitePaper(_ pixels: inout Data, width: Int, height: Int,
 
 private func blackAndWhiteImage(pixels: Data, region: ScanRegion) -> CGImage? {
     let rect = region.imageRect
-    let width = Int(rect.width), height = Int(rect.height) * region.rowRepeat
+    let width = Int(rect.width), height = region.outputRows
     let stride = (width + 7) / 8
     var bitmap = Data(count: stride * height)
     bitmap.withUnsafeMutableBytes { destination in
@@ -228,7 +246,7 @@ private final class ScanRows {
         self.pixels = pixels
         stride = Int(region.imageRect.width) * region.mode.channels
         rowRepeat = region.rowRepeat
-        byteCount = pixels.count * rowRepeat
+        byteCount = stride * region.outputRows
     }
 
     func read(into buffer: UnsafeMutableRawPointer, count: Int) -> Int {
@@ -347,9 +365,14 @@ private struct ScanPixels {
     }
 }
 
-// Serialize the handoff across ICA, the settings app and eSCL, including the
+// Serialize the handoff across ICA and the settings app, including the
 // interval between a cancellation callback and the helper actually exiting.
 // Only one state byte is stored. No document, image or device ID goes here.
+enum CaptureShutdown {
+    fileprivate static let pending = DispatchGroup()
+    static var draining: Bool { pending.wait(timeout: .now()) == .timedOut }
+}
+
 private struct ScanDrain: Sendable {
     private static let pending: UInt8 = 0x50
     private static let recheck: UInt8 = 0x52
@@ -446,7 +469,7 @@ private struct ScanDrain: Sendable {
             }
         }
         if waitForRelease { finish() }
-        else { DispatchQueue.global(qos: .utility).async(execute: finish) }
+        else { DispatchQueue.global(qos: .utility).async(group: CaptureShutdown.pending, execute: finish) }
     }
 }
 
@@ -483,7 +506,7 @@ private func readScanOutput(_ input: FileHandle, rowInput: FileHandle?,
                 for line in lines.dropLast() where line.hasPrefix(prefix) {
                     guard let rows = Int(line.dropFirst(prefix.count)), rows > lastRows, rows <= region.imageHeight else { continue }
                     lastRows = rows
-                    let croppedRows = (max(0, min(rows, raster.rowEnd) - raster.firstRow)) * region.rowRepeat
+                    let croppedRows = min(region.outputRows, max(0, min(rows, raster.rowEnd) - raster.firstRow) * region.rowRepeat)
                     if croppedRows <= lastCroppedRows { continue }
                     lastCroppedRows = croppedRows
                     if onRows(croppedRows) { throw CancellationError() }
@@ -594,7 +617,7 @@ func captureRasterImage(region: ScanRegion, binary: URL, onRows: ((Int) -> Bool)
 private func byteImage(_ provider: CGDataProvider?, region: ScanRegion) -> CGImage? {
     guard let provider, let space = region.mode.colorSpace else { return nil }
     let width = Int(region.imageRect.width)
-    return CGImage(width: width, height: Int(region.imageRect.height) * region.rowRepeat,
+    return CGImage(width: width, height: region.outputRows,
                    bitsPerComponent: 8, bitsPerPixel: region.mode.channels * 8,
                    bytesPerRow: width * region.mode.channels, space: space, bitmapInfo: [],
                    provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)

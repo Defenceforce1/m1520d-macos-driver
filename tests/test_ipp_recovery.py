@@ -73,10 +73,10 @@ def get_state(job):
     return re.search(r"job-state \(enum\) = (\w+)", request("Get-Job-Attributes", f"ATTR integer job-id {job}"))[1]
 
 @contextmanager
-def serve(limit):
-    child_env = dict(env, M1520D_TEST_QUEUE_LIMIT=str(limit))
+def serve(limit, fds=(), **options):
+    child_env = dict(env, M1520D_TEST_QUEUE_LIMIT=str(limit), **options)
     with (run / f"server-{limit}.log").open("ab") as log:
-        process = subprocess.Popen([binary, "serve", spool, str(port)], env=child_env, stdout=log, stderr=log)
+        process = subprocess.Popen([binary, "serve", spool, str(port)], env=child_env, pass_fds=fds, stdout=log, stderr=log)
 
         def owns_listener():
             assert process.poll() is None, (process.returncode, run)
@@ -216,4 +216,43 @@ with serve(8):
         eventually(lambda: get_state(job) == "completed")
         assert (b"@PJL SET DUPLEX=ON" in stream()[before:]) == expected, settings
     print("Default duplex, explicit simplex/short edge and heavyweight fallback OK", flush=True)
+# Never register with launchd. Simulate descriptor handoff in reverse order.
+with socket.socket(socket.AF_INET6) as v6, socket.socket() as v4:
+    v6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    v6.bind(("::1",0))
+    port = v6.getsockname()[1]
+    v4.bind(("127.0.0.1", port))
+    v4.listen()
+    v6.listen()
+    pair = v6.fileno(),v4.fileno()
+    with serve(8, pair, M1520D_TEST_LISTENERS="%d,%d" % pair):
+        for host in ("127.0.0.1","[::1]"):
+            uri = f"ipp://{host}:{port}/ipp/print"
+            visible = request("Get-Printer-Attributes")
+            assert "printer-name" in visible
+            subprocess.run([native_client, "--verify-uri", uri], check=True, timeout=8, env=env)
+    print("IPv4/IPv6 activation and IPP over both loopback addresses OK", flush=True)
+
+uri = f"ipp://127.0.0.1:{port}/ipp/print"
+mode("offline")
+with serve(8, M1520D_TEST_REMOTE="1"):
+    submit(expected="server-error-not-accepting-jobs")
+    request("Create-Job", expected="server-error-not-accepting-jobs")
+    mode("ready")
+    job = submit()
+    eventually(lambda: get_state(job) == "completed")
+    for result in (request("Get-Job-Attributes", f"ATTR integer job-id {job}"),
+                   request("Get-Jobs", "ATTR keyword which-jobs completed")):
+        assert "job-id (integer)" in result
+        assert "job-name (" not in result and "job-originating-user-name (" not in result
+    print("Disconnected LAN submissions refused, remote job tracking without names OK", flush=True)
+
+before = stream()
+for flag in ("M1520D_TEST_JOB_BYTES","M1520D_TEST_QUEUE_BYTES"):
+    with serve(8, **{flag:"1"}):
+        request("Print-Job", body["mime"], expected="client-error-request-entity-too-large",
+                body=run/"duplex-4.urf")
+        assert not list((spool/"queue-1").glob("p*j*-*"))
+        assert stream() == before
+print("Per-job and queue quotas leave no partial raster or USB output", flush=True)
 workspace.cleanup()

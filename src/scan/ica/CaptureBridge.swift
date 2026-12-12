@@ -18,7 +18,8 @@ func copyImageForICA(dpi: Int32, pixelType: Int32, threshold: Int32,
                                   x: Int(x), y: Int(y), width: Int(width), height: Int(height),
                                   outputDPIY: Int(dpi), threshold: UInt8(clamping: threshold),
                                   whitePaperCorrection: mode == .color && ScanPreferences.whitePaperCorrection(),
-                                  useFullWidth: Int(x) + Int(width) > platenWidth) else { return nil }
+                                  useFullWidth: Int(x) + Int(width) > platenWidth * Int(dpi) / 300,
+                                  outputPixels: true) else { return nil }
     do {
         let onRows: ((Int) -> Bool)? = reportRows.map { report in
             { rows in report(context, Int32(rows)) != 0 }

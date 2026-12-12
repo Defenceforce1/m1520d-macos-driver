@@ -4,8 +4,33 @@
 #include <stdio.h>
 #include <string.h>
 
+// Check the actual IPP values. ipptool escapes '[' in human-readable output.
+static int check_uri(const char *uri)
+{
+    char scheme[16], user[16], host[64], path[128], strings[256];
+    int port;
+    if (httpSeparateURI(HTTP_URI_CODING_ALL, uri, scheme, sizeof(scheme), user, sizeof(user),
+                        host, sizeof(host), &port, path, sizeof(path)) < HTTP_URI_STATUS_OK ||
+        (strcmp(host, "127.0.0.1") && strcmp(host, "::1")) || port <= 1024) return 2;
+    http_t *http = httpConnect2(host, port, NULL, AF_UNSPEC, HTTP_ENCRYPTION_NEVER, 1, 4000, NULL);
+    if (!http) return 3;
+    ipp_t *request = ippNewRequest(IPP_OP_GET_PRINTER_ATTRIBUTES);
+    ippAddString(request, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL, uri);
+    ipp_t *response = cupsDoRequest(http, request, path);
+    if (!response) { httpClose(http); return 4; }
+    const char *service = ippGetString(ippFindAttribute(response, "printer-uri-supported", IPP_TAG_URI), 0, NULL);
+    const char *media = ippGetString(ippFindAttribute(response, "printer-strings-uri", IPP_TAG_URI), 0, NULL);
+    snprintf(strings, sizeof(strings), "http://%s:%d/", strchr(host, ':') ? "[::1]" : host, port);
+    int status = service && !strcmp(service, uri) && media && !strncmp(media, strings, strlen(strings)) ? 0 : 5;
+    if (status) fprintf(stderr, "Expected %s and %s, received %s and %s\n", uri, strings, service, media);
+    ippDelete(response);
+    httpClose(http);
+    return status;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "--verify-uri")) return check_uri(argv[2]);
     assert(argc == 3 && !strncmp(argv[1], "ipp://127.0.0.1:", 16));
     FILE *fixture = fopen(argv[2], "rb");
     assert(fixture);

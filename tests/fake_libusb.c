@@ -55,12 +55,17 @@ int libusb_claim_interface(libusb_device_handle *h, int n) {
     return mode() != OFFLINE && n == M1520D_PRINT_INTERFACE ? 0 : LIBUSB_ERROR_NO_DEVICE;
 }
 int libusb_release_interface(libusb_device_handle *h, int n) { (void)h; (void)n; return 0; }
-ssize_t libusb_get_device_list(libusb_context *c, libusb_device ***l) { (void)c; *l = NULL; return 0; }
+ssize_t libusb_get_device_list(libusb_context *c, libusb_device ***l) { (void)c;
+    static libusb_device *devices[] = {(libusb_device *)&dummy, NULL};
+    *l = devices;
+    return mode() == OFFLINE ? 0 : 1; }
 void libusb_free_device_list(libusb_device **l, int unref) { (void)l; (void)unref; }
 int libusb_get_device_descriptor(libusb_device *d, struct libusb_device_descriptor *desc) {
     (void)d;
     memset(desc, 0, sizeof(*desc));
-    return LIBUSB_ERROR_NO_DEVICE;
+    desc->idVendor = M1520D_USB_VENDOR;
+    desc->idProduct = M1520D_USB_PRODUCT;
+    return LIBUSB_SUCCESS;
 }
 int libusb_get_active_config_descriptor(libusb_device *d, struct libusb_config_descriptor **c) {
     (void)d;

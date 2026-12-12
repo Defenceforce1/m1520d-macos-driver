@@ -231,6 +231,15 @@ final class MultiPageScanModel: ObservableObject {
     @Published private(set) var feedback = ""
     @Published private(set) var hasError = false
 
+    // A successful export covers the exact page order and committed crops.
+    private struct Revision: Equatable {
+        let id: UUID
+        let crop: CGRect?
+    }
+    private var exported: [Revision] = []
+    private var revision: [Revision] { pages.map { Revision(id: $0.id, crop: $0.crop) } }
+    var hasUnexportedPages: Bool { !pages.isEmpty && revision != exported }
+
     private let binary: URL
     private var workspace: TemporaryWorkspace?
     private var currentScan: Task<ScanPage, Error>?
@@ -341,6 +350,7 @@ final class MultiPageScanModel: ObservableObject {
             try await Task.detached(priority: .userInitiated) {
                 try ScanPDF.write(orderedPages, to: destination)
             }.value
+            exported = revision
             feedback = "已导出 \(orderedPages.count) 页 PDF。"
         } catch {
             fail("导出失败。\(error.localizedDescription)")

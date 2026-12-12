@@ -5,14 +5,14 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH LC_ALL=C
 unset CUPS_SERVER IPP_PORT
 umask 077
-root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd -P)
+root=@ROOT@
 module="$root/PlugIns/M1520D-Scanner.app"
-spool="$HOME/Library/Application Support/M1520D AirPrint QA/spool"
-queue=M1520D_AirPrint_Candidate
+spool="$HOME/Library/Application Support/@FOLDER@/spool"
+queue=@QUEUE@
 ppd="/etc/cups/ppd/$queue.ppd"
-queue_icon="/Library/Printers/io.github.m1520d.airprint-qa.icns"
-port=18636
-in_place=false
+queue_icon="/Library/Printers/@ID@.icns"
+port=@PORT@
+in_place=@MIGRATE@
 
 local_uri="ipp://127.0.0.1:$port/ipp/print"
 rc_uri=ipp://127.0.0.1:18636/ipp/print
@@ -40,7 +40,7 @@ IPP
     ) || return 1
     uuid=$(printf '%s\n' "$attributes" | awk '$1=="printer-uuid" && $3=="=" {sub(/^urn:uuid:/,"",$4); print tolower($4)}')
     [ "${#uuid}" = 36 ] && printf '%s\n' "$uuid" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || return 1
-    uri="dnssd://M1520D%20AirPrint%20Candidate._ipp._tcp.local./?uuid=$uuid"
+    uri="dnssd://@ENCODED_NAME@._ipp._tcp.local./?uuid=$uuid"
 }
 
 check_route() {
@@ -85,7 +85,7 @@ idle() {
 
 # The candidate runs in the console user's GUI domain. Never install a
 # privileged network listener or toggle macOS-wide printer sharing.
-label=io.github.m1520d.airprint-qa.print
+label=@LABEL@
 domain=gui/$(id -u)
 service="$domain/$label"
 agents="$HOME/Library/LaunchAgents"
@@ -117,10 +117,10 @@ registration_state() {
         [ "$(plutil -extract ProgramArguments.2 raw "$registration")" = "$spool" ] &&
         [ "$(plutil -extract ProgramArguments.3 raw "$registration")" = "$port" ] &&
         printf '%s\n' "$live" | sed -n 's/^[[:space:]]*path = //p' | grep -Fxq "$registration" ||
-        fail '测试服务已停用或注册来源不匹配，请检查登录项。'
+        fail '打印服务已停用或注册来源不匹配，请检查登录项。'
     case "$(plutil -extract ProgramArguments.1 raw "$registration")" in
         activate-shared) echo existing ;;
-        *) fail '无法识别测试服务。' ;;
+        *) fail '无法识别打印服务。' ;;
     esac
 }
 
@@ -139,7 +139,7 @@ service_idle() {
 IPP
     ) || fail '打印服务正忙或无法确认作业状态，请稍后重试。'
     if lpstat -v "$queue" >/dev/null 2>&1; then
-        idle || fail '测试队列为默认或有未完成的作业，暂不切换。'
+        idle || fail '打印队列为默认或有未完成的作业，暂不切换。'
     fi
 }
 
@@ -149,6 +149,13 @@ install_session() (
     if $in_place; then owned_entry && [ -x "$printer" ] || exit 1; fi
     state=$(registration_state)
     if [ "$state" = existing ]; then
+        [ "$(plutil -extract Sockets.Listener.0.SockFamily raw "$registration")" = IPv4 ] &&
+            [ "$(plutil -extract Sockets.Listener.0.SockNodeName raw "$registration")" = 0.0.0.0 ] &&
+            [ "$(plutil -extract Sockets.Listener.0.SockServiceName raw "$registration")" = "$port" ] &&
+            [ "$(plutil -extract Sockets.Listener.1.SockFamily raw "$registration")" = IPv6 ] &&
+            [ "$(plutil -extract Sockets.Listener.1.SockNodeName raw "$registration")" = :: ] &&
+            [ "$(plutil -extract Sockets.Listener.1.SockServiceName raw "$registration")" = "$port" ] ||
+            fail '当前监听地址与安装配置不匹配。'
         service_idle
         identify
         echo existing
@@ -159,7 +166,7 @@ install_session() (
     loaded=false
     rollback() {
         if $loaded; then
-            launchctl bootout "$service" || { echo '撤回测试注册失败。' >&2; return; }
+            launchctl bootout "$service" || { echo '撤回打印注册失败。' >&2; return; }
         fi
         if $installed; then rm -f "$registration"; fi
         rm -rf "$work"
@@ -174,7 +181,7 @@ install_session() (
         launchctl bootstrap "$domain" "$registration"
         loaded=true
         launchctl print "$service" >/dev/null
-        identify || fail '测试服务未响应。'
+        identify || fail '打印服务未响应。'
     }
     # Obtain PAPPL's UUID before advertising. The temporary loopback and
     # final LAN listener never coexist and use the exact same label and port.
@@ -242,11 +249,26 @@ case "${1:-}" in
         else
             owned_entry || fail '隔空打印入口已被占用，未改动原文件。'
         fi
-        if [ "$2" = rc-port ] || { [ "$2" = airprint ] && [ -f "$registration" ] &&
-            [ ! -L "$registration" ] && [ "$(plutil -extract ProgramArguments.0 raw "$registration")" = "$printer" ]; }; then
-            if [ "$2" = rc-port ]; then use_previous_endpoint; else check_route && idle || exit 1; fi
-            [ "$(registration_state "$printer")" = existing ] &&
-                [ "$(plutil -extract Sockets.Listener.SockServiceName raw "$registration")" = "$port" ] ||
+        # Upgrade IPv4-only registrations once, including 1.0.0's named
+        # executable. Repeated dual-stack installs keep the registration.
+        migrate_agent=false
+        if [ "$2" = rc-port ]; then
+            use_previous_endpoint
+            migrate_agent=true
+        elif [ "$2" = airprint ] && [ -f "$registration" ] && [ ! -L "$registration" ]; then
+            if [ "$(plutil -extract ProgramArguments.0 raw "$registration")" = "$printer" ] ||
+                [ "$(plutil -extract Sockets.Listener.SockFamily raw "$registration" 2>/dev/null || :)" = IPv4 ]; then
+                check_route && idle || exit 1
+                migrate_agent=true
+            fi
+        fi
+        if $migrate_agent; then
+            previous_entry=$(plutil -extract ProgramArguments.0 raw "$registration")
+            case "$previous_entry" in "$entry"|"$printer") ;; *) exit 1 ;; esac
+            [ "$(registration_state "$previous_entry")" = existing ] &&
+                [ "$(plutil -extract Sockets.Listener.SockServiceName raw "$registration")" = "$port" ] &&
+                [ "$(plutil -extract Sockets.Listener.SockNodeName raw "$registration")" = 0.0.0.0 ] &&
+                [ "$(plutil -extract Sockets.Listener.SockFamily raw "$registration")" = IPv4 ] ||
                 fail '旧按需注册和打印地址不匹配。'
             cp -p "$registration" "$transaction/staged.plist"
             service_idle
@@ -319,7 +341,7 @@ VALUES
         trap 'rm -rf "$tmp"' EXIT
         plist="$tmp/activation.plist"
         plutil -create xml1 "$plist"
-        plutil -insert Label -string io.github.m1520d.airprint-qa.print "$plist"
+        plutil -insert Label -string @LABEL@ "$plist"
         plutil -insert ProgramArguments -array "$plist"
         index=0
         for arg in "$entry" "$action" "$spool" "$port"; do
@@ -331,14 +353,16 @@ VALUES
             plutil -insert "Sockets.$1" -dictionary "$plist"
             plutil -insert "Sockets.$1.SockNodeName" -string "$2" "$plist"
             plutil -insert "Sockets.$1.SockServiceName" -string "$3" "$plist"
-            plutil -insert "Sockets.$1.SockFamily" -string IPv4 "$plist"
+            plutil -insert "Sockets.$1.SockFamily" -string "$4" "$plist"
             plutil -insert "Sockets.$1.SockType" -string stream "$plist"
             plutil -insert "Sockets.$1.SockProtocol" -string TCP "$plist"
         }
         if [ "$action" = activate-local ]; then
-            socket_entry Listener 127.0.0.1 "$port"
+            socket_entry Listener 127.0.0.1 "$port" IPv4
         else
-            socket_entry Listener 0.0.0.0 "$port"
+            plutil -insert Sockets.Listener -array "$plist"
+            socket_entry Listener.0 0.0.0.0 "$port" IPv4
+            socket_entry Listener.1 :: "$port" IPv6
             txt_record() {
                 for item; do
                     printf "\\$(printf '%03o' "${#item}")"
@@ -350,7 +374,7 @@ VALUES
                 'URF=V1.5,W8,PQ3-4-5,DM1,FN3,IS0-1,MT1-5,OB10,RS600-1200' \
                 'Color=F' 'Duplex=T' 'Fax=F' 'Scan=F' 'kind=document')
             plutil -insert LaunchEvents -xml "<dict><key>com.apple.bonjour.registration</key><dict>
-<key>m1520d-qa</key><dict><key>Name</key><string>M1520D AirPrint Candidate</string>
+<key>@EVENT@</key><dict><key>Name</key><string>@NAME@</string>
 <key>RegistrationType</key><string>_ipp._tcp,_universal,_print</string>
 <key>Domain</key><string>local.</string><key>Port</key><integer>$port</integer>
 <key>InterfaceIndex</key><integer>0</integer><key>TXTRecord</key><data>$txt</data>
@@ -368,7 +392,7 @@ VALUES
             uri=$local_uri
             same_destination && idle && [ -f "$ppd" ] && [ ! -L "$ppd" ] &&
                 grep -Fxq "*APScannerModulePath: \"$module\"" "$ppd" ||
-                fail '测试队列已占用、处于默认状态或仍有作业。'
+                fail '打印队列已占用、处于默认状态或仍有作业。'
         else
             [ ! -e "$ppd" ] && [ ! -L "$ppd" ] || exit 1
         fi ;;
@@ -409,7 +433,7 @@ VALUES
         fi
         tool=/System/Library/Printers/Libraries/ipp2ppd
         base=/System/Library/Frameworks/ApplicationServices.framework/Frameworks/PrintCore.framework/Resources/AirPrint.ppd
-        [ -x "$tool" ] && [ -r "$base" ] || { echo '请通过系统设置使用隔空打印添加测试队列。' >&2; exit 1; }
+        [ -x "$tool" ] && [ -r "$base" ] || { echo '请通过系统设置使用隔空打印添加打印队列。' >&2; exit 1; }
         tmp=$(mktemp -d)
         trap 'rm -rf "$tmp"' EXIT
         trap 'exit 1' HUP INT TERM
@@ -472,7 +496,7 @@ VALUES
         fi
         if lpstat -v "$queue" >/dev/null 2>&1 || [ -e "$ppd" ] || [ -L "$ppd" ]; then exit 1; fi
         uri=$local_uri
-        if ! { lpadmin -p "$queue" -D "M1520D AirPrint Candidate" -v "$uri" -P "$tmp/airprint.ppd" -o printer-is-shared=false -E &&
+        if ! { lpadmin -p "$queue" -D "@NAME@" -v "$uri" -P "$tmp/airprint.ppd" -o printer-is-shared=false -E &&
             same_destination && valid_ppd "$ppd" && { ! $in_place || check_defaults "$ppd"; } &&
             /bin/sh "$0" attach; }; then
             if same_destination && idle && valid_ppd "$ppd"; then lpadmin -x "$queue"; fi
@@ -484,7 +508,7 @@ VALUES
     attach|detach)
         check_route && idle || exit 1
         [ -x "$module/Contents/MacOS/M1520DScanner" ] || exit 1
-        [ "$module" = /Applications/M1520D-AirPrint-QA.app/Contents/PlugIns/M1520D-Scanner.app ] || exit 1
+        [ "$module" = /Applications/@APP@/Contents/PlugIns/M1520D-Scanner.app ] || exit 1
         tmp=$(mktemp -d)
         trap 'rm -rf "$tmp"' EXIT
         trap 'exit 1' HUP INT TERM
@@ -515,11 +539,12 @@ VALUES
                    lpadmin -p "$queue" -P "$tmp/original" &&
                    cmp -s "$ppd" "$tmp/original"; }; then
                 trap - EXIT
-                echo "无法自动恢复测试队列。已保留原始配置 $tmp/original" >&2
+                echo "无法自动恢复打印队列。已保留原始配置 $tmp/original" >&2
             fi
         fi
         exit 1 ;;
     pages|tone|toner)
+        [ "$(id -u)" != 0 ] || fail '请用登录账户修改打印设置，不要使用 sudo。'
         file="$spool/$1.conf"
         if [ "$#" = 1 ]; then
             if [ -f "$file" ]; then cat "$file"; exit; fi

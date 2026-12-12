@@ -6,17 +6,17 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH LC_ALL=C
 unset CUPS_SERVER IPP_PORT
 umask 077
-[ "$2" = airprint-qa ] && [ "$3" = / ] && [ "$(id -u)" = 0 ] || exit 2
-id=io.github.m1520d.airprint-qa
-app=/Applications/M1520D-AirPrint-QA.app
+[ "$2" = @PROFILE@ ] && [ "$3" = / ] && [ "$(id -u)" = 0 ] || exit 2
+id=@ID@
+app=/Applications/@APP@
 module="$app/Contents/PlugIns/M1520D-Scanner.app"
 link="/Library/Image Capture/Devices/$id.ica.app"
 icon="/Library/Printers/$id.icns"
 original="/Library/Printers/Lenovo/Icons/Lenovo CMFP.icns"
 setup="$app/Contents/Resources/setup.sh"
 scripts=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P)
-state="$scripts/qa-state"
-in_place=false
+state="$scripts/install-state"
+in_place=@MIGRATE@
 if $in_place; then . "$scripts/migration"; fi
 console_uid=$(stat -f %u /dev/console)
 console_user=$(stat -f %Su /dev/console)
@@ -45,21 +45,21 @@ rollback() {
         rm -f "$icon"
     fi
     if [ "$session" = created ]; then
-        as_user revert-session || { echo '无法安全撤回验收服务，已保留其程序。' >&2; return; }
+        as_user revert-session || { echo '无法安全撤回打印服务，已保留其程序。' >&2; return; }
     fi
     if $in_place && [ -f "$state/user-prepared" ]; then as_user undo-user; fi
     if [ ! -e "$state/had-link" ] && [ -L "$link" ] && [ "$(readlink "$link")" = "$module" ]; then
         rm -f "$link"
     fi
     if candidate; then
-        restore=$(mktemp -d "$(dirname "$app")/.m1520d-qa.XXXXXXXX") || return
+        restore=$(mktemp -d "$(dirname "$app")/.@EVENT@.XXXXXXXX") || return
         if [ -d "$state/previous.app" ]; then
             ditto "$state/previous.app" "$restore/previous.app" || return
         fi
         mv "$app" "$restore/new.app" || return
         if [ -d "$restore/previous.app" ] && ! mv "$restore/previous.app" "$app"; then
             mv "$restore/new.app" "$app"
-            echo "上个验收版本保存在 $restore" >&2
+            echo "上个版本保存在 $restore" >&2
             return
         fi
         rm -rf "$restore"
