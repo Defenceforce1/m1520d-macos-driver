@@ -31,7 +31,8 @@ output="$output_dir/$(basename -- "$1")"
 case "$output" in *.pkg) ;; *) echo 'The output must end in .pkg.' >&2; exit 2 ;; esac
 [ ! -e "$output" ] && [ ! -L "$output" ]
 
-staging=$(mktemp -d)
+# Keep interrupted package builds alongside the other disposable build outputs.
+staging=$(mktemp -d "$source_dir/build/.pkg-$profile.XXXXXXXX")
 trap 'rm -rf "$staging"' EXIT
 trap 'exit 1' HUP INT TERM
 root="$staging/root"

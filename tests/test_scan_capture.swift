@@ -267,14 +267,13 @@ struct TestScanCapture {
         precondition(pixel(noPaper, x: 10, y: 10) == pixel(before, x: scanWidth - 10, y: 10))
         precondition(ScanRegion(dpi: 75, mode: .grayscale, format: .png, whitePaperCorrection: true)?
             .whitePaperCorrection == false)
-        let domain = "io.github.m1520d.capture-test.\(UUID().uuidString)"
+        // Keep the entire preferences domain in the disposable fixture directory.
+        // Removing the last key alone leaves an empty plist in ~/Library/Preferences.
+        let domain = directory.appendingPathComponent("io.github.m1520d.capture-test").path
         precondition(ScanPreferences.whitePaperCorrection(in: domain + ".ica"))
         CFPreferencesSetAppValue(ScanPreferences.whitePaperKey as CFString, kCFBooleanFalse, domain as CFString)
-        CFPreferencesAppSynchronize(domain as CFString)
-        defer {
-            CFPreferencesSetAppValue(ScanPreferences.whitePaperKey as CFString, nil, domain as CFString)
-            CFPreferencesAppSynchronize(domain as CFString)
-        }
+        let synchronized = CFPreferencesAppSynchronize(domain as CFString)
+        precondition(synchronized && files.fileExists(atPath: domain + ".plist"))
         precondition(!ScanPreferences.whitePaperCorrection(in: domain + ".ica"))
         precondition(ScanPreferences.whitePaperCorrection(in: domain + ".install-test.ica"))
         print("Capture statuses, cancellation, PNG, live crop progress and default and explicit paper correction: OK")
