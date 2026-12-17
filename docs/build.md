@@ -44,16 +44,10 @@ sh scripts/build-native-installer.sh --airprint-qa "$PWD/build/M1520D-AirPrint-Q
 RELEASE_PKG="$pkg" make -j4 check
 ```
 
-[测试指南](../tests/README.md)列出了七组回归命令和真机验收步骤。历史结果见 [1.0.0 验收记录](archive/1.0.0-airprint-acceptance.md)，本版验证范围见 [1.0.1 验收记录](1.0.1-checks.md)。
+[测试指南](../tests/README.md)列出了七组回归命令和真机验收步骤。历史结果见 [1.0.0 验收记录](https://github.com/Defenceforce1/m1520d-macos-driver/blob/f73a777ab5a79cb3353c10fff7ef36dd3be3e05e/docs/archive/1.0.0-airprint-acceptance.md)，本版验证范围见 [1.0.1 验收记录](1.0.1-checks.md)。
 
 ## 核验安装包
 
-发布附件中的 App 使用本地签名，安装包未经 Developer ID 签名或 Apple 公证。下载同一版本的安装包和 `.sha256` 文件，在下载目录执行以下命令。
-
-```sh
-shasum -a 256 -c Lingxiang-M1520D-Print-Scan-macOS-arm64-1.0.1.pkg.sha256
-```
-
-校验文件对应 GitHub 上的确切附件。本地重新打包可能因归档时间等信息产生不同的文件哈希。要比较实际安装内容，可分别使用 `pkgutil --expand-full` 解包，核对 Payload、Scripts 和 PackageInfo。不要分发从本机取得的原厂图标。
+正式附件的签名状态、SHA-256 和校验命令见[下载校验](../README.md#校验下载)。本地构建的归档时间可能不同，比较安装内容时请使用 `pkgutil --expand-full` 解包，核对 Payload、Scripts 和 PackageInfo。不要分发从本机取得的原厂图标。
 
 旧版本的构建方式见 [0.19.11 构建指南](https://github.com/Defenceforce1/m1520d-macos-driver/blob/v0.19.11/docs/build.md)。

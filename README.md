@@ -49,7 +49,7 @@ SHA-256 为 `d88d2afff7dd6a1dca7a148ade738ef5b051d542c57a742701fb967fe127cd3b`�
 
 ## 开发与维护
 
-[代码结构与分支](docs/README.md) · [源码构建](docs/build.md) · [测试入口](tests/README.md) · [扫描协议](docs/scanning.md) · [历史归档](docs/archive/README.md)
+[代码结构与分支](docs/README.md) · [源码构建](docs/build.md) · [测试入口](tests/README.md) · [扫描协议](docs/scanning.md) · [历史归档](docs/history.md)
 
 ## 源码与许可证
 

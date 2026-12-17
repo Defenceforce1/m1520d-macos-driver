@@ -4,7 +4,7 @@
 
 ## 兼容性与功能
 
-以下为项目历次实测和模拟测试的汇总。各版本的实机结果与已知限制见 [1.0.1 验收记录](1.0.1-checks.md)和 [1.0.0 验收记录](archive/1.0.0-airprint-acceptance.md)。
+以下为项目历次实测和模拟测试的汇总。各版本的实机结果与已知限制见 [1.0.1 验收记录](1.0.1-checks.md)和 [1.0.0 验收记录](https://github.com/Defenceforce1/m1520d-macos-driver/blob/f73a777ab5a79cb3353c10fff7ef36dd3be3e05e/docs/archive/1.0.0-airprint-acceptance.md)。
 
 | 功能 | 状态 |
 | --- | --- |
@@ -81,7 +81,7 @@
 
 ### 安装 1.0.1
 
-将打印机接入 USB 并开机。下载 [1.0.1 安装包](https://github.com/Defenceforce1/m1520d-macos-driver/releases/tag/v1.0.1)，在要使用打印机的账户下双击安装并完成管理员授权。安装路径为 `/Applications/M1520D.app`，请保持不变。安装包使用本地构建的 App，未经 Developer ID 签名或 Apple 公证。
+将打印机接入 USB 并开机，等所有作业结束后再安装。下载 [1.0.1 安装包](https://github.com/Defenceforce1/m1520d-macos-driver/releases/tag/v1.0.1)，在要使用打印机的账户下双击安装并完成管理员授权。安装路径为 `/Applications/M1520D.app`，请保持不变。安装包使用本地构建的 App，未经 Developer ID 签名或 Apple 公证。
 
 从 1.0.0 升级时，等打印和扫描结束，关闭打印面板和设置 App。无需先卸载，安装器会沿用原队列和同一条按需注册。
 
@@ -89,7 +89,7 @@
 
 如果本机已有原厂白色联想图标，安装器会尝试将它用于队列。安装包不分发原厂图标，缺少图标时外观可能与截图不同。
 
-请保持 USB 已连接、设备已开机，等所有作业完成后再安装。安装会向局域网提供打印，请仅在可信网络中使用。保持 Mac 唤醒并登录安装时的账户，手机和平板选择 **Lenovo M1520D**。在「登录项与扩展」保留 **领像 M1520D 隔空打印**。关闭该项也会影响 Mac 本机打印。无需打开设置 App 或 macOS 的全局打印机共享。扫描仍使用 USB。
+请仅在可信网络安装和使用。开机登录、后台注册及移动设备连接要求见[隔空打印](#airprint-局域网打印)。
 
 ### 卸载 1.0.1
 
