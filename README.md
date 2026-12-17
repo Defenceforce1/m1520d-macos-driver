@@ -6,7 +6,7 @@
 
 **1.0.1 的变化**　隔空打印支持 IPv4 和 IPv6。打印机断开 USB 时，驱动拒绝新的局域网作业。本机作业和已接收的作业仍可在重连后继续。扫描时保留选区精度，退出前提醒导出，复印两页合一时自动选择更大的排版方向。
 
-[变更与验收记录](docs/1.0.1-checks.md) · [历史版本](https://github.com/Defenceforce1/m1520d-macos-driver/releases)
+[使用与故障排查](docs/usage.md) · [变更与验收记录](docs/1.0.1-checks.md) · [开发指南](docs/README.md) · [历史版本](https://github.com/Defenceforce1/m1520d-macos-driver/releases)
 
 ## 安装前
 
@@ -47,7 +47,9 @@ SHA-256 为 `d88d2afff7dd6a1dca7a148ade738ef5b051d542c57a742701fb967fe127cd3b`�
 
 **卸载时**，仅将 App 移到废纸篓会留下队列、扫描链接和后台注册。请按[安装与卸载说明](docs/usage.md#安装与卸载)检查并清理。
 
-[使用与故障排查](docs/usage.md) · [1.0.1 验收记录](docs/1.0.1-checks.md) · [源码构建与回归](docs/build.md) · [扫描开发记录](docs/scanning.md)
+## 开发与维护
+
+[代码结构与分支](docs/README.md) · [源码构建](docs/build.md) · [测试入口](tests/README.md) · [扫描协议](docs/scanning.md) · [历史归档](docs/archive/README.md)
 
 ## 源码与许可证
 
