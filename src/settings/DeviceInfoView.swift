@@ -3,6 +3,18 @@ import SwiftUI
 
 struct DeviceInfo: Decodable {
     let offline: Bool
+    let readinessKnown: Bool?
+    let idle: Bool?
+    let statusUnknown: Bool?
+    let coverOpen: Bool?
+    let mediaEmpty: Bool?
+    let mediaNeeded: Bool?
+    let mediaJam: Bool?
+    let tonerEmpty: Bool?
+    let tonerLow: Bool?
+    let drumEmpty: Bool?
+    let drumLow: Bool?
+    let scannerActive: Bool?
     let tonerPercent: Int
     let drumPercent: Int
     let totalPages: Int64
@@ -12,12 +24,23 @@ struct DeviceInfo: Decodable {
 
     var statusMessage: String {
         if offline { return "未连接到 M1520D，请检查电源和 USB。" }
+        if coverOpen == true { return "上盖已打开，请合上上盖。" }
+        if mediaJam == true { return "检测到卡纸，请取出卡纸并合上上盖。" }
+        if mediaEmpty == true || mediaNeeded == true { return "缺纸或未进纸，请放入纸张。" }
+        if tonerEmpty == true { return "碳粉已用尽，请更换碳粉盒。" }
+        if drumEmpty == true { return "碳粉盒未安装或硒鼓已到期，请检查耗材。" }
+        if statusUnknown == true || readinessKnown == false {
+            return "无法确认设备状态，请检查连接后刷新。"
+        }
+        if scannerActive == true { return "正在扫描…" }
         if scannerHomeFault == true { return "设备报告归位状态 0xE5。可正常发起扫描；若滑架有异响或扫描反复失败，请联系售后。" }
         if warmingUp == true { return "设备正在预热，请稍后刷新。" }
         if sleeping == true { return "设备已休眠，暂时无法确认扫描器是否就绪。" }
+        if tonerLow == true || drumLow == true { return "已就绪（耗材余量偏低）" }
         if tonerPercent < 0 && drumPercent < 0 && totalPages < 0 {
             return "设备暂未返回耗材和计数数据。"
         }
+        if idle == true { return "已就绪（闲置）" }
         return "已通过 USB 连接"
     }
 }
@@ -227,6 +250,9 @@ struct DeviceInfoSection: View {
             }
         }
         .task { await model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model.refresh(force: true) }
+        }
         .alert("复位\(model.consumable?.title ?? "耗材")？",
                isPresented: $model.confirmReset, presenting: model.consumable) { item in
             Button("已更换并复位", role: .destructive) { Task { await model.reset(item) } }

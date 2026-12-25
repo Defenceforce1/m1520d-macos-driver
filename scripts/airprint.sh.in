@@ -156,6 +156,19 @@ install_session() (
             [ "$(plutil -extract Sockets.Listener.1.SockNodeName raw "$registration")" = :: ] &&
             [ "$(plutil -extract Sockets.Listener.1.SockServiceName raw "$registration")" = "$port" ] ||
             fail '当前监听地址与安装配置不匹配。'
+        # Ad-hoc signed upgrades replace m1520d-printer with a new CDHash,
+        # which invalidates launchd's cached managed LWCR on macOS.
+        live=$(launchctl print "$service" 2>/dev/null) || live=
+        if printf '%s\n' "$live" | grep -Fq 'managed LWCR'; then
+            if printf '%s\n' "$live" | grep -Eq '^[[:space:]]*pid = [0-9]+'; then
+                service_idle
+            elif lpstat -v "$queue" >/dev/null 2>&1; then
+                idle || fail '打印队列为默认或有未完成的作业，暂不切换。'
+            fi
+            launchctl bootout "$service" 2>/dev/null || true
+            launchctl bootstrap "$domain" "$registration"
+            launchctl print "$service" >/dev/null
+        fi
         service_idle
         identify
         echo existing

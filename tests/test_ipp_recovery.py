@@ -72,6 +72,14 @@ def submit(job="", expected="successful-ok"):
 def get_state(job):
     return re.search(r"job-state \(enum\) = (\w+)", request("Get-Job-Attributes", f"ATTR integer job-id {job}"))[1]
 
+def get_printer_status():
+    attrs = request("Get-Printer-Attributes")
+    pstate = re.search(r"printer-state \(enum\) = (\w+)", attrs)[1]
+    message = re.search(r"printer-state-message \(textWithoutLanguage\) = (.*)", attrs)[1]
+    reasons_line = re.search(r"printer-state-reasons \([^)]+\) = (.*)", attrs)
+    reasons = [r.strip() for r in reasons_line[1].split(",")]
+    return pstate, message, reasons
+
 @contextmanager
 def serve(limit, fds=(), **options):
     child_env = dict(env, M1520D_TEST_QUEUE_LIMIT=str(limit), **options)
@@ -246,6 +254,49 @@ with serve(8, M1520D_TEST_REMOTE="1"):
         assert "job-id (integer)" in result
         assert "job-name (" not in result and "job-originating-user-name (" not in result
     print("Disconnected LAN submissions refused, remote job tracking without names OK", flush=True)
+
+mode("offline")
+with serve(8):
+    expected_states = [
+        ("offline", "stopped", "Offline.", "offline"),
+        ("cover-open", "stopped", "Cover open.", "cover-open"),
+        ("media-jam", "stopped", "Paper jam.", "media-jam"),
+        ("paper", "stopped", "Out of paper.", "media-empty"),
+        ("no-feed", "stopped", "Out of paper.", "media-needed"),
+        ("toner-empty", "stopped", "Supply empty.", "toner-empty"),
+        ("port-timeout", "stopped", "Status unavailable.", "other"),
+        ("id-timeout", "stopped", "Status unavailable.", "other"),
+        ("both-stall", "stopped", "Status unavailable.", "other"),
+        ("port-fault", "stopped", "Status unavailable.", "other"),
+        ("home", "idle", "Idle.", "none"),
+        ("ready", "idle", "Idle.", "none"),
+    ]
+    for sim_mode, exp_state, exp_msg, exp_reason in expected_states:
+        mode(sim_mode)
+        last = [None]
+        def matches(es=exp_state, em=exp_msg, er=exp_reason):
+            last[0] = get_printer_status()
+            st, msg, reasons = last[0]
+            return st == es and msg == em and er in reasons and "paused" not in reasons
+        try:
+            eventually(matches, timeout=4)
+        except AssertionError:
+            raise AssertionError(f"mode={sim_mode} expected=({exp_state}, {exp_msg}, {exp_reason}) got={last[0]}")
+    # Verify idle -> processing -> idle transition without stale status after job completion.
+    mode("slow-ready")
+    st, _, _ = get_printer_status()
+    assert st == "idle", st
+    job = submit()
+    eventually(lambda: get_printer_status()[0] == "processing", timeout=4)
+    eventually(lambda: get_state(job) == "completed", timeout=10)
+    st, msg, reasons = get_printer_status()
+    assert st == "idle" and msg == "Idle." and "none" in reasons, (st, msg, reasons)
+    # Verify USB disconnect -> reconnect transitions stopped(offline) -> idle promptly.
+    mode("offline")
+    eventually(lambda: get_printer_status()[:2] == ("stopped", "Offline."), timeout=4)
+    mode("ready")
+    eventually(lambda: get_printer_status()[:2] == ("idle", "Idle."), timeout=4)
+    print("Printer status transitions (offline, cover-open, jam, paper, unknown, home, idle->processing->idle) OK", flush=True)
 
 before = stream()
 for flag in ("M1520D_TEST_JOB_BYTES","M1520D_TEST_QUEUE_BYTES"):

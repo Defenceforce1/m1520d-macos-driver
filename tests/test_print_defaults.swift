@@ -75,5 +75,24 @@ struct PrintDefaultsTest {
             precondition(job.stock == "Stationery" && job.quality == 4 && job.copies == 1)
         }
         print("Print model: 8 PDF sizes, eligible media, per-document reset and binding overrides OK")
+        let statusCases: [(String, String)] = [
+            (#"{"offline":true,"readinessKnown":false,"idle":false,"statusUnknown":false,"tonerPercent":-1,"drumPercent":-1,"totalPages":-1}"#,
+             "未连接到 M1520D，请检查电源和 USB。"),
+            (#"{"offline":false,"readinessKnown":true,"idle":false,"statusUnknown":false,"coverOpen":true,"tonerPercent":70,"drumPercent":100,"totalPages":12}"#,
+             "上盖已打开，请合上上盖。"),
+            (#"{"offline":false,"readinessKnown":true,"idle":false,"statusUnknown":false,"mediaJam":true,"tonerPercent":70,"drumPercent":100,"totalPages":12}"#,
+             "检测到卡纸，请取出卡纸并合上上盖。"),
+            (#"{"offline":false,"readinessKnown":true,"idle":false,"statusUnknown":false,"mediaEmpty":true,"tonerPercent":70,"drumPercent":100,"totalPages":12}"#,
+             "缺纸或未进纸，请放入纸张。"),
+            (#"{"offline":false,"readinessKnown":false,"idle":false,"statusUnknown":true,"tonerPercent":-1,"drumPercent":-1,"totalPages":-1}"#,
+             "无法确认设备状态，请检查连接后刷新。"),
+            (#"{"offline":false,"readinessKnown":true,"idle":true,"statusUnknown":false,"tonerPercent":70,"drumPercent":100,"totalPages":12}"#,
+             "已就绪（闲置）"),
+        ]
+        for (json, expected) in statusCases {
+            let decoded = try JSONDecoder().decode(DeviceInfo.self, from: Data(json.utf8))
+            precondition(decoded.statusMessage == expected, "Got \(decoded.statusMessage) expected \(expected)")
+        }
+        print("DeviceInfo status decoding (offline, cover-open, jam, paper, unknown, idle) OK")
     }
 }

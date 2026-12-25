@@ -1,0 +1,92 @@
+--- a/pappl/job-process.c
++++ b/pappl/job-process.c
+@@ -1116,6 +1116,7 @@ finish_job(pappl_job_t *job)		// I - Job
+ 
+     papplDeviceClose(printer->device);
+     printer->device = NULL;
++    printer->status_time = 0;
+ 
+     _papplRWUnlock(printer);
+   }
+--- a/pappl/printer-accessors.c
++++ b/pappl/printer-accessors.c
+@@ -525,7 +525,7 @@ papplPrinterGetReasons(
+   {
+     _papplRWLockRead(printer);
+ 
+-    if (!printer->device_in_use && !printer->processing_job && (time(NULL) - printer->status_time) > 1 && printer->driver_data.status_cb)
++    if (!printer->device_in_use && !printer->processing_job && (!printer->status_time || (time(NULL) - printer->status_time) >= 1) && printer->driver_data.status_cb)
+     {
+       // Update printer status...
+       _papplRWUnlock(printer);
+@@ -1416,9 +1416,14 @@ papplPrinterSetReasons(
+ 
+   _papplRWLockWrite(printer);
+ 
++  pappl_preason_t old_reasons = printer->state_reasons;
++  time_t now = time(NULL);
++
+   printer->state_reasons &= ~remove;
+   printer->state_reasons |= add;
+-  printer->state_time    = printer->status_time = time(NULL);
++  printer->status_time    = now;
++  if (printer->state_reasons != old_reasons)
++    printer->state_time = now;
+ 
+   _papplRWUnlock(printer);
+ }
+--- a/pappl/printer-ipp.c
++++ b/pappl/printer-ipp.c
+@@ -604,17 +604,41 @@ _papplPrinterCopyStateNoLock(
+     pappl_client_t  *client,		// I - Client connection
+     cups_array_t    *ra)		// I - Requested attributes
+ {
++  const pappl_preason_t stopping_reasons =
++      PAPPL_PREASON_OFFLINE | PAPPL_PREASON_MEDIA_EMPTY |
++      PAPPL_PREASON_MEDIA_NEEDED | PAPPL_PREASON_MEDIA_JAM |
++      PAPPL_PREASON_COVER_OPEN | PAPPL_PREASON_TONER_EMPTY |
++      PAPPL_PREASON_MARKER_SUPPLY_EMPTY | PAPPL_PREASON_OTHER;
++  ipp_pstate_t state = printer->state;
++
++  if (state != IPP_PSTATE_STOPPED && (printer->state_reasons & stopping_reasons))
++    state = IPP_PSTATE_STOPPED;
++
+   if (!ra || cupsArrayFind(ra, "printer-is-accepting-jobs"))
+     ippAddBoolean(ipp, group_tag, "printer-is-accepting-jobs", printer->is_accepting);
+ 
+   if (!ra || cupsArrayFind(ra, "printer-state"))
+-    ippAddInteger(ipp, group_tag, IPP_TAG_ENUM, "printer-state", (int)printer->state);
++    ippAddInteger(ipp, group_tag, IPP_TAG_ENUM, "printer-state", (int)state);
+ 
+   if (!ra || cupsArrayFind(ra, "printer-state-message"))
+   {
+     static const char * const messages[] = { "Idle.", "Printing.", "Stopped." };
++    const char *message = messages[state - IPP_PSTATE_IDLE];
++
++    if (printer->state_reasons & PAPPL_PREASON_OFFLINE)
++      message = "Offline.";
++    else if (printer->state_reasons & PAPPL_PREASON_COVER_OPEN)
++      message = "Cover open.";
++    else if (printer->state_reasons & PAPPL_PREASON_MEDIA_JAM)
++      message = "Paper jam.";
++    else if (printer->state_reasons & (PAPPL_PREASON_MEDIA_EMPTY | PAPPL_PREASON_MEDIA_NEEDED))
++      message = "Out of paper.";
++    else if (printer->state_reasons & (PAPPL_PREASON_TONER_EMPTY | PAPPL_PREASON_MARKER_SUPPLY_EMPTY))
++      message = "Supply empty.";
++    else if (printer->state_reasons & PAPPL_PREASON_OTHER)
++      message = "Status unavailable.";
+ 
+-    ippAddString(ipp, group_tag, IPP_CONST_TAG(IPP_TAG_TEXT), "printer-state-message", NULL, messages[printer->state - IPP_PSTATE_IDLE]);
++    ippAddString(ipp, group_tag, IPP_CONST_TAG(IPP_TAG_TEXT), "printer-state-message", NULL, message);
+   }
+ 
+   if (!ra || cupsArrayFind(ra, "printer-state-reasons"))
+@@ -1719,7 +1743,7 @@ ipp_get_printer_attributes(
+   _papplRWLockRead(printer->system);
+   _papplRWLockRead(printer);
+ 
+-  if (!printer->device_in_use && !printer->processing_job && (time(NULL) - printer->status_time) > 1 && printer->driver_data.status_cb)
++  if (!printer->device_in_use && !printer->processing_job && (!printer->status_time || (time(NULL) - printer->status_time) >= 1) && printer->driver_data.status_cb)
+   {
+     // Update printer status...
+     _papplRWUnlock(printer);

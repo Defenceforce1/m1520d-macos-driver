@@ -328,7 +328,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run('pkgutil','--expand-full',pkg,root/'expanded')
     payload = root/'expanded/Payload'
     info = ElementTree.parse(root/'expanded/PackageInfo').getroot()
-    assert info.get('identifier')==ID and info.get('version')=='1.0.1.44'
+    assert info.get('identifier')==ID and info.get('version')=='1.0.2.45'
     app = payload/'Applications/M1520D.app'
     run('codesign','--verify','--deep','--strict',app)
     assert info.find(f"upgrade-bundle/bundle[@id='{ID}']") is not None

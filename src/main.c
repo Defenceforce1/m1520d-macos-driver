@@ -317,7 +317,10 @@ static bool end_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_
 static bool printer_status(pappl_printer_t *printer)
 {
     m1520d_printer_status_t status = m1520d_usb_status();
-    papplPrinterSetReasons(printer, status.reasons, M1520D_USB_PRINTER_REASONS);
+    pappl_preason_t reasons = status.reasons;
+    if (status.scanner_home_fault && m1520d_status_can_start(&status))
+        reasons &= ~PAPPL_PREASON_OTHER;
+    papplPrinterSetReasons(printer, reasons, M1520D_USB_PRINTER_REASONS);
     pappl_supply_t supplies[] = {
         {.color = PAPPL_SUPPLY_COLOR_BLACK, .description = "Black Toner", .is_consumed = true,
          .level = status.toner_percent, .type = PAPPL_SUPPLY_TYPE_TONER_CARTRIDGE},

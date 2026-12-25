@@ -91,7 +91,7 @@ with tempfile.TemporaryDirectory() as tmp:
     link.symlink_to(home/"Other")
     run("--remove",ok=False)
     link.unlink()
-    (home/"receipt").write_text("version: 1.0.1.44\n")
+    (home/"receipt").write_text("version: 1.0.2.45\n")
     run()
     app.mkdir()
     run("--remove",ok=False)

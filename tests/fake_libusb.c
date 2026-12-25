@@ -5,9 +5,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <unistd.h>
+
 static int dummy;
 enum test_state {
-    READY, PAPER, NO_FEED, OFFLINE, BROKEN, PORT_TIMEOUT, PORT_STALL,
+    READY, SLOW_READY, PAPER, NO_FEED, COVER_OPEN, MEDIA_JAM, TONER_EMPTY,
+    OFFLINE, BROKEN, PORT_TIMEOUT, PORT_STALL,
     PORT_SHORT, PORT_FAULT, ID_TIMEOUT, ID_STALL, ID_SHORT, ID_ONLY, BOTH_STALL, HOME,
 };
 
@@ -20,8 +23,12 @@ static enum test_state mode(void)
         (void)fgets(text, sizeof(text), f);
         fclose(f);
     }
+    if (!strcmp(text, "slow-ready")) return SLOW_READY;
     if (!strcmp(text, "paper")) return PAPER;
     if (!strcmp(text, "no-feed")) return NO_FEED;
+    if (!strcmp(text, "cover-open")) return COVER_OPEN;
+    if (!strcmp(text, "media-jam")) return MEDIA_JAM;
+    if (!strcmp(text, "toner-empty")) return TONER_EMPTY;
     if (!strcmp(text, "offline")) return OFFLINE;
     if (!strcmp(text, "broken")) return BROKEN;
     if (!strcmp(text, "port-timeout")) return PORT_TIMEOUT;
@@ -83,6 +90,7 @@ int libusb_control_transfer(libusb_device_handle *h, uint8_t t, uint8_t r, uint1
     (void)h; (void)v; (void)i; (void)timeout;
     enum test_state state = mode();
     if (state == OFFLINE) return LIBUSB_ERROR_NO_DEVICE;
+    if (state == SLOW_READY) usleep(350000);
     if (t != 0xa1) return LIBUSB_ERROR_NOT_SUPPORTED;
     if (r == 1 && n == 1) {
         if (state == PORT_TIMEOUT) return LIBUSB_ERROR_TIMEOUT;
@@ -101,7 +109,14 @@ int libusb_control_transfer(libusb_device_handle *h, uint8_t t, uint8_t r, uint1
             memcpy(data + 2, id, strlen(id));
             return data[1];
         }
-        unsigned char status[108] = {[0]=70,[4]=100,[9]=state == NO_FEED ? 0xbd : state == HOME ? 0xe5 : 2};
+        unsigned char device_state = 2;
+        if (state == NO_FEED) device_state = 0xbd;
+        else if (state == COVER_OPEN) device_state = 0xc1;
+        else if (state == MEDIA_JAM) device_state = 0xba;
+        else if (state == TONER_EMPTY) device_state = 0x80;
+        else if (state == HOME) device_state = 0xe5;
+        else if (state == READY || state == SLOW_READY) device_state = 0x00;
+        unsigned char status[108] = {[0]=state == TONER_EMPTY ? 0 : 70,[4]=100,[9]=device_state};
         char encoded[160];
         httpEncode64_2(encoded, sizeof(encoded), (char *)status, sizeof(status));
         int size = snprintf((char *)data + 2, n - 2, "MDL:M1520D;STS:%s;", encoded) + 2;
@@ -117,6 +132,7 @@ int libusb_bulk_transfer(libusb_device_handle *h, unsigned char ep, unsigned cha
     *sent = 0;
     enum test_state state = mode();
     if (state == OFFLINE) return LIBUSB_ERROR_NO_DEVICE;
+    if (state == SLOW_READY) usleep(350000);
     FILE *f = fopen(getenv("M1520D_TEST_OUTPUT"), "ab");
     if (!f) return LIBUSB_ERROR_IO;
     *sent = (int)fwrite(b, 1, (size_t)(state == BROKEN && n > 11 ? 11 : n), f);
