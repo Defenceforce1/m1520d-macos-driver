@@ -100,6 +100,8 @@ static void check_readiness(void)
     status.reasons = PAPPL_PREASON_OTHER;
     assert(!m1520d_status_can_start(&status));
     status.scanner_home_fault = true;
+    assert(!m1520d_status_can_start(&status));
+    status.reasons = PAPPL_PREASON_NONE;
     assert(m1520d_status_can_start(&status));
     status.reasons |= PAPPL_PREASON_MEDIA_EMPTY;
     assert(!m1520d_status_can_start(&status));
@@ -122,7 +124,9 @@ int main(void)
     check_status(62, 0xcc, PAPPL_PREASON_OTHER, 62, PAPPL_PREASON_MARKER_SUPPLY_EMPTY);
     check_status(62, 0xc1, PAPPL_PREASON_OTHER, 62, PAPPL_PREASON_COVER_OPEN);
     check_status(62, 0xc5, PAPPL_PREASON_OTHER, -1, PAPPL_PREASON_MARKER_SUPPLY_EMPTY);
-    check_status(70, 0xe5, PAPPL_PREASON_NONE, 70, PAPPL_PREASON_OTHER);
+    check_status(70, 0xe5, PAPPL_PREASON_NONE, 70, PAPPL_PREASON_NONE);
+    check_status(70, 0xe5, PAPPL_PREASON_OTHER, 70, PAPPL_PREASON_NONE);
+    check_status(70, 0xe5, PAPPL_PREASON_OTHER | PAPPL_PREASON_MEDIA_EMPTY, 70, PAPPL_PREASON_MEDIA_EMPTY);
     for (unsigned char state = 0xba; state <= 0xc0; ++state)
         check_status(70, state, PAPPL_PREASON_OTHER | PAPPL_PREASON_MEDIA_EMPTY, 70,
             (state == 0xbd ? PAPPL_PREASON_MEDIA_NEEDED : PAPPL_PREASON_MEDIA_JAM) | PAPPL_PREASON_MEDIA_EMPTY);

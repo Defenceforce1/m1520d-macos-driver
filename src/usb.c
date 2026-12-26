@@ -134,8 +134,6 @@ bool m1520d_usb_wait_for_ready(pappl_job_t *job, pappl_device_t *device)
         m1520d_printer_status_t status = usb->handle != NULL ?
             m1520d_usb_read_status(usb->handle) : m1520d_unknown_status();
         pappl_preason_t reasons = status.reasons;
-        if (status.scanner_home_fault && m1520d_status_can_start(&status))
-            reasons &= ~PAPPL_PREASON_OTHER;
         if ((previous & M1520D_USB_PRINTER_REASONS) != reasons) {
             papplPrinterSetReasons(printer, reasons, M1520D_USB_PRINTER_REASONS);
             papplSystemAddEvent(system, printer, NULL, PAPPL_EVENT_PRINTER_STATE_CHANGED, NULL);

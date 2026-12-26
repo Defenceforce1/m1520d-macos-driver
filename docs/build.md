@@ -1,4 +1,4 @@
-# 从源码构建 1.0.2
+# 从源码构建 1.0.3
 
 适用于 Apple 芯片 Mac，最低系统 macOS 27.2。需要 Xcode 命令行工具和 Python 3。要复现已发布的 1.0.0，请使用 [v1.0.0 的构建指南](https://github.com/Defenceforce1/m1520d-macos-driver/blob/v1.0.0/docs/build.md)。
 
@@ -9,7 +9,7 @@
 ```sh
 make deps
 make -j4
-pkg="$PWD/build/Lingxiang-M1520D-Print-Scan-macOS-arm64-1.0.2.pkg"
+pkg="$PWD/build/Lingxiang-M1520D-Print-Scan-macOS-arm64-1.0.3.pkg"
 sh scripts/build-native-installer.sh "$pkg"
 shasum -a 256 "$pkg"
 ```
@@ -44,7 +44,7 @@ sh scripts/build-native-installer.sh --airprint-qa "$PWD/build/M1520D-AirPrint-Q
 RELEASE_PKG="$pkg" make -j4 check
 ```
 
-[测试指南](../tests/README.md)列出了七组回归命令和真机验收步骤。历史结果见 [1.0.1 验收记录](1.0.1-checks.md) 和 [1.0.0 验收记录](https://github.com/Defenceforce1/m1520d-macos-driver/blob/f73a777ab5a79cb3353c10fff7ef36dd3be3e05e/docs/archive/1.0.0-airprint-acceptance.md)，本版验证范围见 [1.0.2 验收记录](1.0.2-checks.md)。
+[测试指南](../tests/README.md)列出了七组回归命令和真机验收步骤。历史结果见 [1.0.2 验收记录](1.0.2-checks.md)、[1.0.1 验收记录](1.0.1-checks.md) 和 [1.0.0 验收记录](https://github.com/Defenceforce1/m1520d-macos-driver/blob/f73a777ab5a79cb3353c10fff7ef36dd3be3e05e/docs/archive/1.0.0-airprint-acceptance.md)，本版验证范围见 [1.0.3 验收记录](1.0.3-checks.md)。
 
 ## 核验安装包
 

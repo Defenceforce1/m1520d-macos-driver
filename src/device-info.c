@@ -66,7 +66,7 @@ int main(int argc, char **argv)
     bool drum_empty = (status.reasons & PAPPL_PREASON_MARKER_SUPPLY_EMPTY) != 0;
     bool drum_low = (status.reasons & PAPPL_PREASON_MARKER_SUPPLY_LOW) != 0;
     bool status_unknown = !offline && (!status.readiness_known ||
-        ((status.reasons & PAPPL_PREASON_OTHER) && !status.scanner_home_fault));
+        (status.reasons & PAPPL_PREASON_OTHER) != 0);
     // Negative values represent fields that the device did not report.
     printf("{\"offline\":%s,\"readinessKnown\":%s,\"idle\":%s,\"statusUnknown\":%s"
            ",\"coverOpen\":%s,\"mediaEmpty\":%s,\"mediaNeeded\":%s,\"mediaJam\":%s"

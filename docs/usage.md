@@ -4,7 +4,7 @@
 
 ## 兼容性与功能
 
-以下为项目历次实测和模拟测试的汇总。各版本的实机结果与已知限制见 [1.0.2 验收记录](1.0.2-checks.md)、[1.0.1 验收记录](1.0.1-checks.md)和 [1.0.0 验收记录](https://github.com/Defenceforce1/m1520d-macos-driver/blob/f73a777ab5a79cb3353c10fff7ef36dd3be3e05e/docs/archive/1.0.0-airprint-acceptance.md)。
+以下为项目历次实测和模拟测试的汇总。各版本的实机结果与已知限制见 [1.0.3 验收记录](1.0.3-checks.md)、[1.0.2 验收记录](1.0.2-checks.md)、[1.0.1 验收记录](1.0.1-checks.md)和 [1.0.0 验收记录](https://github.com/Defenceforce1/m1520d-macos-driver/blob/f73a777ab5a79cb3353c10fff7ef36dd3be3e05e/docs/archive/1.0.0-airprint-acceptance.md)。
 
 | 功能 | 状态 |
 | --- | --- |
@@ -79,11 +79,11 @@
 
 ## 安装与卸载
 
-### 安装 1.0.2
+### 安装 1.0.3
 
-将打印机接入 USB 并开机，等所有作业结束后再安装。下载 [1.0.2 安装包](https://github.com/Defenceforce1/m1520d-macos-driver/releases/tag/v1.0.2)，在要使用打印机的账户下双击安装并完成管理员授权。安装路径为 `/Applications/M1520D.app`，请保持不变。安装包使用本地构建的 App，未经 Developer ID 签名或 Apple 公证。
+将打印机接入 USB 并开机，等所有作业结束后再安装。下载 [1.0.3 安装包](https://github.com/Defenceforce1/m1520d-macos-driver/releases/tag/v1.0.3)，在要使用打印机的账户下双击安装并完成管理员授权。安装路径为 `/Applications/M1520D.app`，请保持不变。安装包使用本地构建的 App，未经 Developer ID 签名或 Apple 公证。
 
-从 1.0.0 或 1.0.1 升级时，等打印和扫描结束，关闭打印面板和设置 App。无需先卸载，安装器会沿用原队列并更新同一条按需注册。
+从 1.0.0、1.0.1 或 1.0.2 升级时，等打印和扫描结束，关闭打印面板和设置 App。无需先卸载，安装器会沿用原队列并更新同一条按需注册。
 
 从本项目 0.19.11 升级时，保留原 App 和队列，连接原来那台 USB 设备。安装器检查设备、原队列归属和未完成作业，迁移匹配的队列，撤下旧版共享注册。**即使旧版关闭了共享，升级也会开放局域网打印。** 需要保留仅本机打印的用户请继续使用旧版。独立 QA 副本须先移除。
 
@@ -91,9 +91,9 @@
 
 请仅在可信网络安装和使用。开机登录、后台注册及移动设备连接要求见[隔空打印](#airprint-局域网打印)。
 
-### 卸载 1.0.2
+### 卸载 1.0.3
 
-下载 [1.0.2 源码压缩包](https://github.com/Defenceforce1/m1520d-macos-driver/archive/refs/tags/v1.0.2.zip)并解压。卸载前请检查 Mac 和移动设备的打印进度。打印和扫描完成后退出 App，将「应用程序」中的 M1520D 移到废纸篓。仅删除 App 不会自动清理队列和链接。使用安装时的账户，在项目根目录运行以下命令查看残留。
+下载 [1.0.3 源码压缩包](https://github.com/Defenceforce1/m1520d-macos-driver/archive/refs/tags/v1.0.3.zip)并解压。卸载前请检查 Mac 和移动设备的打印进度。打印和扫描完成后退出 App，将「应用程序」中的 M1520D 移到废纸篓。仅删除 App 不会自动清理队列和链接。使用安装时的账户，在项目根目录运行以下命令查看残留。
 
 ```sh
 sh scripts/cleanup-airprint.sh --check
@@ -109,7 +109,7 @@ sh scripts/cleanup-airprint.sh --remove
 
 旧版的自动卸载机制仅适用于相应版本。请参阅 [0.19.11 使用指南](https://github.com/Defenceforce1/m1520d-macos-driver/blob/v0.19.11/docs/usage.md)。
 
-1.0.2 的清理脚本同时支持 1.0.0 和 1.0.1。仅在服务停止、队列无作业且缓存没有文档或未知项目时，`--remove` 才会删除中断输出留下的孤立 `.out` 标记。`--check` 只检查，不删除。
+1.0.3 的清理脚本同时支持 1.0.0、1.0.1 和 1.0.2。仅在服务停止、队列无作业且缓存没有文档或未知项目时，`--remove` 才会删除中断输出留下的孤立 `.out` 标记。`--check` 只检查，不删除。
 
 ## 缺纸或 USB 断开
 

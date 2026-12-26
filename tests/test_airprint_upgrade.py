@@ -23,7 +23,10 @@ def run(*args, ok=True, **kwargs):
 
 # No fallthrough to a system queue even if the simulator rejects an operation.
 STUBS = r"""
-lpinfo() { echo "direct usb://Lenovo/M1520D?serial=MOCK01"; }
+lpinfo() {
+    if [ "${OFFLINE_USB-}" = 1 ]; then return 0; fi
+    echo "direct usb://Lenovo/M1520D?serial=MOCK01"
+}
 lpstat() {
     case "$1" in
         -r) return 0 ;;
@@ -70,11 +73,25 @@ launchctl() {
     fi
     case "$2" in system*) job="$HOME/old" ;; gui/*) job="$HOME/new" ;; *) exit 9;; esac
     case "$1" in
-        print) [ -f "$job" ] || return 1; echo "path = $(cat "$job")" ;;
+        print) [ -f "$job" ] || return 1; echo "path = $(cat "$job")"
+            if [ "${LWCR-}" = 1 ]; then echo "    managed LWCR"; fi
+            if [ -n "${SERVICE_PID-}" ]; then echo "    pid = $SERVICE_PID"; fi ;;
         bootstrap) [ ! -e "$job" ] || return 1
             if [ -e "$HOME/reject-new" ] && [ "$(plutil -extract ProgramArguments.3 raw "$3")" = 18637 ]; then
                 rm "$HOME/reject-new"
                 return 1
+            fi
+            if [ -e "$HOME/reject-bootstrap-once" ]; then
+                rm "$HOME/reject-bootstrap-once"
+                return 1
+            fi
+            if [ -e "$HOME/reject-bootstrap-n" ]; then
+                left=$(cat "$HOME/reject-bootstrap-n")
+                if [ "$left" -gt 0 ]; then
+                    echo $((left - 1)) > "$HOME/reject-bootstrap-n"
+                    return 1
+                fi
+                rm -f "$HOME/reject-bootstrap-n"
             fi
             echo "$3" > "$job" ;;
         bootout) rm "$job" ;;
@@ -150,7 +167,8 @@ def simulate(root, payload, packaged):
         if link.is_symlink(): link.unlink()
         link.symlink_to(module)
 
-    # Clean install must not depend on a legacy ICA or other existing queue.
+    # Clean install must reject offline USB, and must not depend on a legacy ICA or other existing queue.
+    phase('preinstall', False, OFFLINE_USB='1')
     phase('preinstall')
     unpack()
     phase('postinstall')
@@ -270,6 +288,31 @@ def simulate(root, payload, packaged):
         (root/'reuse-only').unlink()
         if key: print(f'{key} simulated upgrade retained one capture binary')
     print('Existing named registration and queue reused with zero launchd or CUPS writes')
+    # Verify managed LWCR refresh (idle & running), transient bootstrap retry, and rollback recovery.
+    for extra_env in (dict(LWCR='1'), dict(LWCR='1', SERVICE_PID='4242')):
+        phase('preinstall', **extra_env)
+        unpack()
+        (root/'reject-bootstrap-once').touch()
+        phase('postinstall', **extra_env)
+        assert not (root/'reject-bootstrap-once').exists()
+        assert (root/'new').read_text().strip() == str(reg)
+        assert not (settings/'.install').exists()
+    phase('preinstall', LWCR='1')
+    unpack()
+    # Fail all 5 attempts of bootstrap_service during install_session, then allow restore_existing/undo_user to succeed.
+    (root/'reject-bootstrap-n').write_text('5\n')
+    phase('postinstall', False, LWCR='1')
+    assert (root/'new').read_text().strip() == str(reg)
+    assert not (settings/'.install').exists()
+    print('managed LWCR refresh, transient bootstrap retry, and rollback recovery OK')
+    # Verify offline in-place upgrade of an existing 1.0.x queue preserves scanner UUID and queue.
+    preserved_offline = snapshot()
+    phase('preinstall', OFFLINE_USB='1', LWCR='1')
+    unpack()
+    phase('postinstall', OFFLINE_USB='1', LWCR='1')
+    assert snapshot() == preserved_offline
+    assert (root/'new').read_text().strip() == str(reg)
+    print('Offline in-place upgrade of existing AirPrint queue OK')
     entry.unlink()
     old_job['ProgramArguments'][3] = '18636'
     old_job['Sockets']['Listener']['SockServiceName'] = '18636'
@@ -328,7 +371,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run('pkgutil','--expand-full',pkg,root/'expanded')
     payload = root/'expanded/Payload'
     info = ElementTree.parse(root/'expanded/PackageInfo').getroot()
-    assert info.get('identifier')==ID and info.get('version')=='1.0.2.45'
+    assert info.get('identifier')==ID and info.get('version')=='1.0.3.46'
     app = payload/'Applications/M1520D.app'
     run('codesign','--verify','--deep','--strict',app)
     assert info.find(f"upgrade-bundle/bundle[@id='{ID}']") is not None

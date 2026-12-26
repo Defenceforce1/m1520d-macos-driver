@@ -75,6 +75,17 @@ usb_serial() {
     printf '%s\n' "$serial"
 }
 
+existing_scanner_uuid() {
+    [ -f "$1" ] && [ ! -L "$1" ] &&
+        grep -Fxq "*APScannerModulePath: \"$module\"" "$1" &&
+        grep -Fxq '*APICADriver: True' "$1" || return 1
+    existing_uuid=$(sed -n 's/^\*APScannerUUID: "\([0-9A-Fa-f-]*\)"$/\1/p' "$1" | head -n 1)
+    [ "${#existing_uuid}" = 36 ] &&
+        printf '%s\n' "$existing_uuid" | grep -Eq '^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$' ||
+        return 1
+    printf '%s\n' "$existing_uuid"
+}
+
 idle() {
     jobs=$(lpstat -W not-completed -o "$queue") && [ -z "$jobs" ] || return 1
     if $in_place; then return 0; fi
@@ -143,6 +154,28 @@ IPP
     fi
 }
 
+wait_bootout() {
+    attempts=0
+    while launchctl print "$service" >/dev/null 2>&1; do
+        attempts=$((attempts + 1))
+        [ "$attempts" -lt 30 ] || return 1
+        sleep 0.1
+    done
+}
+
+bootstrap_service() {
+    attempts=0
+    while ! launchctl bootstrap "$domain" "$registration" 2>/dev/null; do
+        if launchctl print "$service" >/dev/null 2>&1; then
+            break
+        fi
+        attempts=$((attempts + 1))
+        [ "$attempts" -lt 4 ] || { launchctl bootstrap "$domain" "$registration"; return; }
+        sleep 0.2
+    done
+    launchctl print "$service" >/dev/null
+}
+
 # Reuse the registration on ordinary upgrades. A migration stages the old
 # registration first so two services never advertise the same printer.
 install_session() (
@@ -159,15 +192,33 @@ install_session() (
         # Ad-hoc signed upgrades replace m1520d-printer with a new CDHash,
         # which invalidates launchd's cached managed LWCR on macOS.
         live=$(launchctl print "$service" 2>/dev/null) || live=
-        if printf '%s\n' "$live" | grep -Fq 'managed LWCR'; then
-            if printf '%s\n' "$live" | grep -Eq '^[[:space:]]*pid = [0-9]+'; then
+        if printf '%s\n' "$live" | grep -Eiq 'managed lwcr|launch constraint'; then
+            if printf '%s\n' "$live" | grep -Eiq '^[[:space:]]*(pid[[:space:]]*=[[:space:]]*[0-9]+|state[[:space:]]*=[[:space:]]*running)'; then
                 service_idle
             elif lpstat -v "$queue" >/dev/null 2>&1; then
                 idle || fail '打印队列为默认或有未完成的作业，暂不切换。'
             fi
+            refreshed=false
+            restore_existing() {
+                if $refreshed && [ -f "$registration" ] && [ ! -L "$registration" ] &&
+                    ! launchctl print "$service" >/dev/null 2>&1; then
+                    bootstrap_service >/dev/null 2>&1 || echo '未能恢复打印服务注册，请重新登录后检查。' >&2
+                fi
+            }
+            trap restore_existing EXIT
+            trap 'exit 1' HUP INT TERM
+            if [ -d "$spool/.install" ]; then
+                touch "$spool/.install/refreshed"
+            fi
+            refreshed=true
             launchctl bootout "$service" 2>/dev/null || true
-            launchctl bootstrap "$domain" "$registration"
-            launchctl print "$service" >/dev/null
+            wait_bootout || fail '旧打印服务未能及时退出，请稍后重试。'
+            bootstrap_service
+            service_idle
+            identify
+            trap - EXIT HUP INT TERM
+            echo existing
+            exit 0
         fi
         service_idle
         identify
@@ -226,7 +277,11 @@ case "${1:-}" in
                     cp -p "$transaction/previous.plist" "$registration"
                 fi
                 if ! launchctl print "$service" >/dev/null 2>&1; then
-                    launchctl bootstrap "$domain" "$registration" || fail '未能恢复旧打印服务，已保留注册备份。'
+                    bootstrap_service || fail '未能恢复旧打印服务，已保留注册备份。'
+                fi
+            elif [ -f "$transaction/refreshed" ] && [ -f "$registration" ] && [ ! -L "$registration" ]; then
+                if ! launchctl print "$service" >/dev/null 2>&1; then
+                    bootstrap_service || fail '未能恢复旧打印服务，已保留注册文件。'
                 fi
             fi
             if [ -f "$transaction/pdf" ] && [ -L "$pdf" ] && [ "$(readlink "$pdf")" = "$app" ]; then rm "$pdf"; fi
@@ -398,7 +453,6 @@ VALUES
         mkdir -p "$spool"
         exec "$root/Helpers/m1520d-printer" airprint "$spool" "$port" ;;
     preflight|preflight-rc)
-        usb_serial >/dev/null || fail '请只连接一台已开机的 M1520D。'
         lpstat -r >/dev/null
         if [ "$1" = preflight-rc ]; then use_previous_endpoint; fi
         if lpstat -v "$queue" >/dev/null 2>&1; then
@@ -406,7 +460,11 @@ VALUES
             same_destination && idle && [ -f "$ppd" ] && [ ! -L "$ppd" ] &&
                 grep -Fxq "*APScannerModulePath: \"$module\"" "$ppd" ||
                 fail '打印队列已占用、处于默认状态或仍有作业。'
+            if ! $in_place || [ "$1" = preflight-rc ] || ! existing_scanner_uuid "$ppd" >/dev/null; then
+                usb_serial >/dev/null || fail '请只连接一台已开机的 M1520D。'
+            fi
         else
+            usb_serial >/dev/null || fail '请只连接一台已开机的 M1520D。'
             [ ! -e "$ppd" ] && [ ! -L "$ppd" ] || exit 1
         fi ;;
     replace-rc-port)
@@ -537,9 +595,14 @@ VALUES
                 sed '/^\*APPrinterIconPath:/d' "$tmp/base" > "$tmp/new.ppd"
                 printf '*APPrinterIconPath: "%s"\n' "$queue_icon" >> "$tmp/new.ppd"
             fi
-            serial=$(usb_serial)
-            scanner=$(printf '%.16s' "$serial" | hexdump -ve '/1 "%02X"' |
-                awk '{s=$0 "00000000000000000000000000000000"; print substr(s,1,8) "-" substr(s,9,4) "-" substr(s,13,4) "-" substr(s,17,4) "-" substr(s,21,12)}')
+            if serial=$(usb_serial 2>/dev/null); then
+                scanner=$(printf '%.16s' "$serial" | hexdump -ve '/1 "%02X"' |
+                    awk '{s=$0 "00000000000000000000000000000000"; print substr(s,1,8) "-" substr(s,9,4) "-" substr(s,13,4) "-" substr(s,17,4) "-" substr(s,21,12)}')
+            elif $in_place && scanner=$(existing_scanner_uuid "$tmp/original"); then
+                :
+            else
+                fail '请只连接一台已开机的 M1520D。'
+            fi
             printf '*APScannerUUID: "%s"\n*APICADriver: True\n*APScannerModulePath: "%s"\n' "$scanner" "$module" >> "$tmp/new.ppd"
         fi
         if cmp -s "$tmp/original" "$tmp/new.ppd"; then exit 0; fi

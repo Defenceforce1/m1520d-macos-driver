@@ -325,7 +325,7 @@ with tempfile.TemporaryDirectory() as tmp:
     payload = root/'expanded/Payload'
     identifier = 'io.github.m1520d.airprint-qa'
     info = ElementTree.parse(root/'expanded/PackageInfo').getroot()
-    assert info.get('identifier') == identifier and info.get('version') == '1.0.2.10'
+    assert info.get('identifier') == identifier and info.get('version') == '1.0.3.10'
     assert info.get('relocatable') == 'false'
     assert info.find(f"bundle[@id='{identifier}']").get('CFBundleVersion') == '10'
     app = payload/'Applications/M1520D-AirPrint-QA.app'

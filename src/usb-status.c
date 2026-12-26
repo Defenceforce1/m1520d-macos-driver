@@ -1,6 +1,8 @@
 #include "usb.h"
 #include "airprint-policy.h"
 
+#include <time.h>
+
 #define USB_PORT_NO_ERROR 0x08
 #define USB_PORT_PAPER_EMPTY 0x20
 
@@ -80,7 +82,17 @@ m1520d_printer_status_t m1520d_usb_status(void)
     if (libusb_init_context(&context, NULL, 0) != LIBUSB_SUCCESS)
         return status;
     // Both queries use endpoint zero without taking the print interface.
-    libusb_device_handle *handle = libusb_open_device_with_vid_pid(context, M1520D_USB_VENDOR, M1520D_USB_PRODUCT);
+    // Retry briefly if the device is present but transiently busy (e.g. scan/settings open).
+    libusb_device_handle *handle = NULL;
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        handle = libusb_open_device_with_vid_pid(context, M1520D_USB_VENDOR, M1520D_USB_PRODUCT);
+        if (handle != NULL || !usb_present(context))
+            break;
+        if (attempt < 2) {
+            const struct timespec delay = {.tv_nsec = 100000000};
+            nanosleep(&delay, NULL);
+        }
+    }
     if (handle != NULL) {
         status = m1520d_usb_read_status(handle);
         libusb_close(handle);

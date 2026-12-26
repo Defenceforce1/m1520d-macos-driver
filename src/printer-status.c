@@ -33,7 +33,7 @@ static pappl_preason_t device_reason(unsigned state)
     case 0x81: return PAPPL_PREASON_TONER_LOW;
     case 0x86: return PAPPL_PREASON_MARKER_SUPPLY_LOW;    // Drum nearing end of life.
     case 0xcc: return PAPPL_PREASON_MARKER_SUPPLY_EMPTY;  // Drum end of life.
-    case SCANNER_HOME: return PAPPL_PREASON_OTHER;               // Scanner could not find home position.
+    case SCANNER_HOME: return PAPPL_PREASON_NONE;               // Scanner home fault does not block printing.
     case COVER_OPEN: return PAPPL_PREASON_COVER_OPEN;
     case TONER_MISSING: return PAPPL_PREASON_MARKER_SUPPLY_EMPTY;
     default: return PAPPL_PREASON_NONE;
@@ -92,7 +92,7 @@ m1520d_device_id_result_t m1520d_decode_device_id(m1520d_printer_status_t *statu
                 status->total_pages = total;
         }
         pappl_preason_t reason = device_reason(state);
-        if (reason != PAPPL_PREASON_NONE) {
+        if (reason != PAPPL_PREASON_NONE || status->scanner_home_fault) {
             status->reasons &= ~PAPPL_PREASON_OTHER;
             status->reasons |= reason;
         }
@@ -105,7 +105,6 @@ bool m1520d_status_can_start(const m1520d_printer_status_t *status)
 {
     const pappl_preason_t blocking = PAPPL_PREASON_OFFLINE | PAPPL_PREASON_MEDIA_EMPTY |
         PAPPL_PREASON_MEDIA_NEEDED | PAPPL_PREASON_COVER_OPEN | PAPPL_PREASON_MEDIA_JAM |
-        PAPPL_PREASON_TONER_EMPTY | PAPPL_PREASON_MARKER_SUPPLY_EMPTY;
-    return status->readiness_known && !(status->reasons & blocking) &&
-        (!(status->reasons & PAPPL_PREASON_OTHER) || status->scanner_home_fault);
+        PAPPL_PREASON_TONER_EMPTY | PAPPL_PREASON_MARKER_SUPPLY_EMPTY | PAPPL_PREASON_OTHER;
+    return status->readiness_known && !(status->reasons & blocking);
 }

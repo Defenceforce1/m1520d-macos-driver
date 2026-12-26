@@ -2,11 +2,11 @@
 
 联想领像 M1520D 的社区驱动，适用于 Apple 芯片 Mac。打印机通过 USB 连接 Mac，Mac、iPhone 和 iPad 都可以选择 **Lenovo M1520D** 打印。扫描和复印在连接 USB 的 Mac 上操作。
 
-**[下载 1.0.2 安装包](https://github.com/Defenceforce1/m1520d-macos-driver/releases/download/v1.0.2/Lingxiang-M1520D-Print-Scan-macOS-arm64-1.0.2.pkg)** · [校验文件](https://github.com/Defenceforce1/m1520d-macos-driver/releases/download/v1.0.2/Lingxiang-M1520D-Print-Scan-macOS-arm64-1.0.2.pkg.sha256) · [发布记录](https://github.com/Defenceforce1/m1520d-macos-driver/releases/tag/v1.0.2)
+**[下载 1.0.3 安装包](https://github.com/Defenceforce1/m1520d-macos-driver/releases/download/v1.0.3/Lingxiang-M1520D-Print-Scan-macOS-arm64-1.0.3.pkg)** · [校验文件](https://github.com/Defenceforce1/m1520d-macos-driver/releases/download/v1.0.3/Lingxiang-M1520D-Print-Scan-macOS-arm64-1.0.3.pkg.sha256) · [发布记录](https://github.com/Defenceforce1/m1520d-macos-driver/releases/tag/v1.0.3)
 
-**1.0.2 的变化**　修复打印机状态长时间误报“闲置”的问题。离线、开盖、卡纸、缺纸、耗材用尽及状态未知/查询失败时，IPP 服务准确上报停机与具体原因，作业结束后立即刷新状态。设置 App「设备信息」补充完整故障状态提示，并在窗口重新激活时自动刷新。
+**1.0.3 的变化**　加固状态上报与覆盖升级稳定性：解耦扫描归位报码 `0xE5` 与 `PAPPL_PREASON_OTHER`，避免端口超时/未确认状态被误吞；为并发 IPP 状态查询增加互斥与单调时钟节流，防止多客户端并发争抢 USB；为 USB 状态打开增加短重试；为覆盖升级时的 `launchd` 约束刷新补充 `bootout` 等待、重试与失败回滚，并支持在未连接打印机时直接覆盖升级已有 1.0.x 队列。
 
-[使用与故障排查](docs/usage.md) · [变更与验收记录](docs/1.0.2-checks.md) · [开发指南](docs/README.md) · [历史版本](https://github.com/Defenceforce1/m1520d-macos-driver/releases)
+[使用与故障排查](docs/usage.md) · [变更与验收记录](docs/1.0.3-checks.md) · [开发指南](docs/README.md) · [历史版本](https://github.com/Defenceforce1/m1520d-macos-driver/releases)
 
 ## 安装前
 
@@ -21,17 +21,17 @@
 3. 在阅读器按 **⌘P**，选择 **Lenovo M1520D**。新队列默认使用 A4、正常质量、长边双面。已有预设可能覆盖默认值。
 4. 手机和平板连接同一局域网，打开「共享 → 打印」并选择同名打印机。保持 Mac 唤醒、安装时的账户登录、打印机开机并连接 USB。可以退出设置 App，无需开启系统的「打印机共享」。
 
-从 1.0.0 或 1.0.1 升级时，安装器保留匹配的队列，更新同一条按需注册。已安装 1.0.2 构建 45 的用户无需重装。
+从 1.0.0、1.0.1 或 1.0.2 升级时，安装器保留匹配的队列，更新同一条按需注册。已安装 1.0.3 构建 46 的用户无需重装。
 
 ### 校验下载
 
-正式版安装包共 1,040,709 字节。在安装包和校验文件所在目录打开终端，运行以下命令，结果应为 `OK`。
+正式版安装包共 1,042,205 字节。在安装包和校验文件所在目录打开终端，运行以下命令，结果应为 `OK`。
 
 ```sh
-shasum -a 256 -c Lingxiang-M1520D-Print-Scan-macOS-arm64-1.0.2.pkg.sha256
+shasum -a 256 -c Lingxiang-M1520D-Print-Scan-macOS-arm64-1.0.3.pkg.sha256
 ```
 
-SHA-256 为 `814c6aa586e00efb4cc3822ccf5441661c8cbe0fda240ba784fc90c777f855c1`。
+SHA-256 为 `eb5eb17f43d3e970e071cb3c4d043153d79fec0cb716b1bee54b9252b0af0d57`。
 
 ## 日常使用
 

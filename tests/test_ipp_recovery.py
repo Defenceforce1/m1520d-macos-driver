@@ -1,4 +1,5 @@
 """Exercise the fake USB driver over an isolated loopback IPP listener."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import re
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 from urllib.request import urlopen
 
@@ -43,7 +45,7 @@ def eventually(predicate, timeout=16):
     raise AssertionError(f"condition timed out: {run}")
 
 def request(operation, attrs="", job="", expected="successful-ok", body=None, language="en"):
-    spec = run/"request.test"
+    spec = run/f"request-{threading.get_ident()}.test"
     template = f"""{{ OPERATION {operation}
     GROUP operation-attributes-tag
     ATTR charset attributes-charset utf-8
@@ -268,6 +270,8 @@ with serve(8):
         ("id-timeout", "stopped", "Status unavailable.", "other"),
         ("both-stall", "stopped", "Status unavailable.", "other"),
         ("port-fault", "stopped", "Status unavailable.", "other"),
+        ("open-busy", "stopped", "Status unavailable.", "other"),
+        ("home-port-timeout", "stopped", "Status unavailable.", "other"),
         ("home", "idle", "Idle.", "none"),
         ("ready", "idle", "Idle.", "none"),
     ]
@@ -296,7 +300,12 @@ with serve(8):
     eventually(lambda: get_printer_status()[:2] == ("stopped", "Offline."), timeout=4)
     mode("ready")
     eventually(lambda: get_printer_status()[:2] == ("idle", "Idle."), timeout=4)
-    print("Printer status transitions (offline, cover-open, jam, paper, unknown, home, idle->processing->idle) OK", flush=True)
+    # Verify concurrent Get-Printer-Attributes queries coalesce cleanly without error.
+    mode("slow-ready")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: get_printer_status(), range(4)))
+    assert all(st == "idle" and msg == "Idle." and "none" in reasons for st, msg, reasons in results), results
+    print("Printer status transitions (offline, cover-open, jam, paper, unknown, home, concurrent, idle->processing->idle) OK", flush=True)
 
 before = stream()
 for flag in ("M1520D_TEST_JOB_BYTES","M1520D_TEST_QUEUE_BYTES"):

@@ -13,9 +13,11 @@
 #include <fcntl.h>
 #include <launch.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define DEFAULT_PORT 18631
@@ -37,6 +39,10 @@
 #define TONER_SAVE_OPTION "m1520d-toner-save"
 
 static const char *spool_directory;
+static pthread_mutex_t status_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct timespec status_checked;
+static bool status_checked_valid;
+static bool status_last_online;
 
 static const struct {
     m1520d_paper_type_t value;
@@ -311,16 +317,27 @@ static bool end_job(pappl_job_t *job, pappl_pr_options_t *options, pappl_device_
     m1520d_raster_clear_page(state);
     free(state);
     papplJobSetData(job, NULL);
+    pthread_mutex_lock(&status_lock);
+    status_checked_valid = false;
+    pthread_mutex_unlock(&status_lock);
     return ok;
 }
 
 static bool printer_status(pappl_printer_t *printer)
 {
+    pthread_mutex_lock(&status_lock);
+    struct timespec now = {0};
+    if (status_checked_valid && clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+        int64_t elapsed_ms = (int64_t)(now.tv_sec - status_checked.tv_sec) * 1000 +
+            (now.tv_nsec - status_checked.tv_nsec) / 1000000;
+        if (elapsed_ms >= 0 && elapsed_ms < 1000) {
+            bool online = status_last_online;
+            pthread_mutex_unlock(&status_lock);
+            return online;
+        }
+    }
     m1520d_printer_status_t status = m1520d_usb_status();
-    pappl_preason_t reasons = status.reasons;
-    if (status.scanner_home_fault && m1520d_status_can_start(&status))
-        reasons &= ~PAPPL_PREASON_OTHER;
-    papplPrinterSetReasons(printer, reasons, M1520D_USB_PRINTER_REASONS);
+    papplPrinterSetReasons(printer, status.reasons, M1520D_USB_PRINTER_REASONS);
     pappl_supply_t supplies[] = {
         {.color = PAPPL_SUPPLY_COLOR_BLACK, .description = "Black Toner", .is_consumed = true,
          .level = status.toner_percent, .type = PAPPL_SUPPLY_TYPE_TONER_CARTRIDGE},
@@ -328,7 +345,12 @@ static bool printer_status(pappl_printer_t *printer)
          .level = status.drum_percent, .type = PAPPL_SUPPLY_TYPE_OPC},
     };
     papplPrinterSetSupplies(printer, status.toner_percent >= 0 || status.drum_percent >= 0 ? 2 : 0, supplies);
-    return !(status.reasons & PAPPL_PREASON_OFFLINE);
+    bool online = !(status.reasons & PAPPL_PREASON_OFFLINE);
+    if (clock_gettime(CLOCK_MONOTONIC, &status_checked) == 0)
+        status_checked_valid = true;
+    status_last_online = online;
+    pthread_mutex_unlock(&status_lock);
+    return online;
 }
 
 static bool driver_callback(pappl_system_t *system, const char *name, const char *uri,

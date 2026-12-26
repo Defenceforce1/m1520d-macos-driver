@@ -62,7 +62,7 @@ check_state() {
     if $remove && present "$app"; then stop 'App 仍在应用程序目录。请先完成作业、退出并移除 App。'; fi
     has_receipt=false
     if receipt=$(pkgutil --pkg-info "$id" 2>/dev/null); then
-        printf '%s\n' "$receipt" | grep -Eq '^version: 1\.0\.[0-2]\.[0-9]+$' ||
+        printf '%s\n' "$receipt" | grep -Eq '^version: 1\.0\.[0-3]\.[0-9]+$' ||
             stop '安装收据属于其他版本。'
         has_receipt=true
     fi

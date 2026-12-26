@@ -10,8 +10,8 @@
 static int dummy;
 enum test_state {
     READY, SLOW_READY, PAPER, NO_FEED, COVER_OPEN, MEDIA_JAM, TONER_EMPTY,
-    OFFLINE, BROKEN, PORT_TIMEOUT, PORT_STALL,
-    PORT_SHORT, PORT_FAULT, ID_TIMEOUT, ID_STALL, ID_SHORT, ID_ONLY, BOTH_STALL, HOME,
+    OFFLINE, OPEN_BUSY, BROKEN, PORT_TIMEOUT, PORT_STALL,
+    PORT_SHORT, PORT_FAULT, ID_TIMEOUT, ID_STALL, ID_SHORT, ID_ONLY, BOTH_STALL, HOME, HOME_PORT_TIMEOUT,
 };
 
 static enum test_state mode(void)
@@ -30,6 +30,7 @@ static enum test_state mode(void)
     if (!strcmp(text, "media-jam")) return MEDIA_JAM;
     if (!strcmp(text, "toner-empty")) return TONER_EMPTY;
     if (!strcmp(text, "offline")) return OFFLINE;
+    if (!strcmp(text, "open-busy")) return OPEN_BUSY;
     if (!strcmp(text, "broken")) return BROKEN;
     if (!strcmp(text, "port-timeout")) return PORT_TIMEOUT;
     if (!strcmp(text, "port-stall")) return PORT_STALL;
@@ -41,6 +42,7 @@ static enum test_state mode(void)
     if (!strcmp(text, "id-only")) return ID_ONLY;
     if (!strcmp(text, "both-stall")) return BOTH_STALL;
     if (!strcmp(text, "home")) return HOME;
+    if (!strcmp(text, "home-port-timeout")) return HOME_PORT_TIMEOUT;
     return strcmp(text, "ready") == 0 ? READY : OFFLINE;
 }
 
@@ -52,7 +54,8 @@ int libusb_init_context(libusb_context **c, const struct libusb_init_option o[],
 void libusb_exit(libusb_context *c) { (void)c; }
 libusb_device_handle *libusb_open_device_with_vid_pid(libusb_context *c, uint16_t vid, uint16_t pid) {
     (void)c;
-    return mode() == OFFLINE || vid != M1520D_USB_VENDOR || pid != M1520D_USB_PRODUCT ?
+    enum test_state state = mode();
+    return state == OFFLINE || state == OPEN_BUSY || vid != M1520D_USB_VENDOR || pid != M1520D_USB_PRODUCT ?
         NULL : (libusb_device_handle *)&dummy;
 }
 libusb_device *libusb_get_device(libusb_device_handle *h) { return (libusb_device *)h; }
@@ -93,7 +96,7 @@ int libusb_control_transfer(libusb_device_handle *h, uint8_t t, uint8_t r, uint1
     if (state == SLOW_READY) usleep(350000);
     if (t != 0xa1) return LIBUSB_ERROR_NOT_SUPPORTED;
     if (r == 1 && n == 1) {
-        if (state == PORT_TIMEOUT) return LIBUSB_ERROR_TIMEOUT;
+        if (state == PORT_TIMEOUT || state == HOME_PORT_TIMEOUT) return LIBUSB_ERROR_TIMEOUT;
         if (state == PORT_STALL || state == BOTH_STALL) return LIBUSB_ERROR_PIPE;
         if (state == PORT_SHORT) return 0;
         data[0] = state == PAPER ? 0x38 : state == PORT_FAULT || state == HOME ? 0x00 : 0x18;
@@ -114,7 +117,7 @@ int libusb_control_transfer(libusb_device_handle *h, uint8_t t, uint8_t r, uint1
         else if (state == COVER_OPEN) device_state = 0xc1;
         else if (state == MEDIA_JAM) device_state = 0xba;
         else if (state == TONER_EMPTY) device_state = 0x80;
-        else if (state == HOME) device_state = 0xe5;
+        else if (state == HOME || state == HOME_PORT_TIMEOUT) device_state = 0xe5;
         else if (state == READY || state == SLOW_READY) device_state = 0x00;
         unsigned char status[108] = {[0]=state == TONER_EMPTY ? 0 : 70,[4]=100,[9]=device_state};
         char encoded[160];
